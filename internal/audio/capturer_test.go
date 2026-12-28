@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -24,17 +26,17 @@ const (
 // hardware. Its callbacks never write through their pointer arguments: those
 // point into the caller's stack, which may move while a Go callback runs.
 type fakeCaptureClient struct {
-	vtbl *[6]uintptr
+	vtbl    uintptr
+	methods [6]uintptr
 }
 
 var (
 	fakeVtblOnce    sync.Once
 	fakeVtbl        [6]uintptr
 	fakeGetBufferHR uintptr
-	fakeClients     []*fakeCaptureClient // keeps fakes reachable while COM pointers to them exist
 )
 
-func newFakeCaptureClient(getBufferHR uintptr) uintptr {
+func newFakeCaptureClient(t *testing.T, getBufferHR uintptr) uintptr {
 	fakeVtblOnce.Do(func() {
 		notImpl := syscall.NewCallback(func(this uintptr) uintptr { return eNotImpl })
 		getBuffer := syscall.NewCallback(func(this, data, frames, flags, devPos, qpcPos uintptr) uintptr {
@@ -44,9 +46,18 @@ func newFakeCaptureClient(getBufferHR uintptr) uintptr {
 		fakeVtbl = [6]uintptr{notImpl, notImpl, notImpl, getBuffer, notImpl, notImpl}
 	})
 	fakeGetBufferHR = getBufferHR
-	fc := &fakeCaptureClient{vtbl: &fakeVtbl}
-	fakeClients = append(fakeClients, fc)
-	return uintptr(unsafe.Pointer(fc))
+	// comCall receives native COM addresses as uintptr. Use native storage
+	// for both pointers so -race/checkptr never sees a Go heap address
+	// round-tripped through an integer.
+	addr, err := windows.LocalAlloc(0, uint32(unsafe.Sizeof(fakeCaptureClient{})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { windows.LocalFree(windows.Handle(addr)) })
+	fc := (*fakeCaptureClient)(unsafe.Pointer(addr))
+	fc.methods = fakeVtbl
+	fc.vtbl = uintptr(unsafe.Pointer(&fc.methods))
+	return addr
 }
 
 // When the captured device is unplugged or disabled, GetBuffer fails with
@@ -56,10 +67,10 @@ func newFakeCaptureClient(getBufferHR uintptr) uintptr {
 func TestReadBuffersReportsDeviceLoss(t *testing.T) {
 	c := NewCapturer(io.Discard)
 
-	if err := c.readBuffers(newFakeCaptureClient(audclntEDeviceInvalidated)); err == nil {
+	if err := c.readBuffers(newFakeCaptureClient(t, audclntEDeviceInvalidated)); err == nil {
 		t.Error("readBuffers returned nil for AUDCLNT_E_DEVICE_INVALIDATED; the session would never end")
 	}
-	if err := c.readBuffers(newFakeCaptureClient(audclntSBufferEmpty)); err != nil {
+	if err := c.readBuffers(newFakeCaptureClient(t, audclntSBufferEmpty)); err != nil {
 		t.Errorf("readBuffers(AUDCLNT_S_BUFFER_EMPTY) = %v, want nil — an empty buffer is normal", err)
 	}
 }

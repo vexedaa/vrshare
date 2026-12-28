@@ -9,10 +9,14 @@ import (
 	"time"
 )
 
+// LiveBufferSlots leaves room for scheduling jitter (~40 ms) while keeping
+// the backlog, including the pipe, below a typical 85 ms PCM packet. Replaying
+// seconds of queued samples into a wall-clock stamped input on startup can
+// cause the resampler to step backwards and AAC timestamps to overlap.
+const LiveBufferSlots = 4
+
 // AsyncWriter buffers audio data between the WASAPI capturer and the OS pipe
-// to FFmpeg so that capturer writes never block. If the internal buffer fills
-// (FFmpeg is reading too slowly), new audio chunks are dropped to prevent
-// WASAPI buffer overflow.
+// to FFmpeg so that capturer writes never block. Overload evicts old audio.
 //
 // Audio is forwarded to FFmpeg from the very first write. This is required, not
 // optional: FFmpeg stalls its ENTIRE pipeline — encoding zero video frames and
@@ -26,6 +30,7 @@ import (
 // writer is closed when the context is cancelled or a pipe write fails.
 type AsyncWriter struct {
 	ch      chan []byte
+	free    chan []byte
 	w       io.WriteCloser
 	done    chan struct{}
 	werr    error
@@ -35,11 +40,11 @@ type AsyncWriter struct {
 
 // NewAsyncWriter wraps w with a buffered channel of bufSlots entries. Each
 // entry holds one audio chunk (~1920 bytes at 10ms / 48kHz stereo 16-bit).
-// 256 slots ≈ 2.5 seconds of buffer. The underlying writer is closed when
-// ctx is cancelled or a write to it fails.
+// The underlying writer is closed when ctx is cancelled or a write fails.
 func NewAsyncWriter(ctx context.Context, w io.WriteCloser, bufSlots int) *AsyncWriter {
 	aw := &AsyncWriter{
 		ch:   make(chan []byte, bufSlots),
+		free: make(chan []byte, bufSlots+1),
 		w:    w,
 		done: make(chan struct{}),
 	}
@@ -58,16 +63,43 @@ func (aw *AsyncWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 
-	buf := make([]byte, len(p))
-	copy(buf, p)
+	// WASAPI owns p until ReleaseBuffer. Reuse only chunks that have
+	// completed their pipe write or were evicted before being written.
+	var buf []byte
+	select {
+	case buf = <-aw.free:
+	default:
+	}
+	buf = append(buf[:0], p...)
 
 	select {
 	case aw.ch <- buf:
 	default:
-		aw.dropped.Add(1)
+		select {
+		case old := <-aw.ch:
+			aw.recycle(old)
+			aw.dropped.Add(1)
+		default:
+		}
+		select {
+		case aw.ch <- buf:
+		default:
+			aw.recycle(buf)
+			aw.dropped.Add(1)
+		}
 	}
 	return len(p), nil
 }
+
+func (aw *AsyncWriter) recycle(buf []byte) {
+	select {
+	case aw.free <- buf:
+	default:
+	}
+}
+
+// Dropped reports all chunks evicted by backpressure since creation.
+func (aw *AsyncWriter) Dropped() int64 { return aw.dropped.Load() }
 
 // Discard drops every chunk still waiting in the buffer and returns how many
 // were dropped. Call it right before (re)starting FFmpeg: anything buffered
@@ -78,7 +110,8 @@ func (aw *AsyncWriter) Discard() int {
 	n := 0
 	for {
 		select {
-		case <-aw.ch:
+		case buf := <-aw.ch:
+			aw.recycle(buf)
 			n++
 		default:
 			return n
@@ -102,6 +135,7 @@ func (aw *AsyncWriter) drain(ctx context.Context) {
 				log.Printf("Audio: pipe write error: %v — audio delivery stopped", err)
 				return
 			}
+			aw.recycle(buf)
 		}
 	}
 }
@@ -111,12 +145,14 @@ func (aw *AsyncWriter) drain(ctx context.Context) {
 func (aw *AsyncWriter) logDrops(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	var reported int64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if n := aw.dropped.Swap(0); n > 0 {
+			if n := aw.Dropped() - reported; n > 0 {
+				reported += n
 				log.Printf("Audio: dropped %d chunks (FFmpeg not reading fast enough)", n)
 			}
 		}

@@ -1,349 +1,136 @@
-<script>
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { GetConfig, SaveConfig, GetSettings, SaveSettings, DetectSystem,
-           ListPresets, SavePreset, DeletePreset, GetState, RestartStream,
-           GetTunnelProviders, AuthorizeTunnel } from '../../wailsjs/go/gui/App';
+<script lang="ts">
+  import { tick, untrack } from 'svelte'
+  import { Video, AudioLines, Globe, Settings2, RefreshCw } from '@lucide/svelte'
+  import { captureChanged, type Session } from './session.svelte'
+  import { dimensions, destinations, signed } from './format'
+  import Providers from './Providers.svelte'
 
-  const dispatch = createEventDispatcher();
-
-  let config = {};
-  let settings = {};
-  let systemInfo = null;
-  let presets = [];
-  let tunnelProviders = [];
-  let newPresetName = '';
-  let error = '';
-  let saved = false;
-  let authMessage = '';
-  let authUrl = '';
-  let authPendingProvider = '';
-  let authPolling = false;
-  let authPollTimer = null;
-
-  onMount(async () => {
-    config = await GetConfig();
-    // Configs saved before real devices were listed hold this placeholder,
-    // which meant "all system audio".
-    if (config.audioDevice === 'Default Output Device') config.audioDevice = '';
-    settings = await GetSettings();
-    systemInfo = await DetectSystem();
-    presets = (await ListPresets()) || [];
-    tunnelProviders = (await GetTunnelProviders()) || [];
-  });
-
-  async function save() {
-    error = '';
-    try {
-      await SaveConfig(config);
-      await SaveSettings(settings);
-      // Restart stream if currently running to apply new settings
-      const state = await GetState();
-      if (state.status === 'streaming') {
-        await RestartStream();
-      }
-      saved = true;
-      setTimeout(() => saved = false, 2000);
-    } catch (err) {
-      error = err.toString();
+  let { app }: { app: Session } = $props()
+  let cfg = $state(untrack(() => ({...app.config})))
+  let closeBehavior = $state(untrack(() => app.settings.closeBehavior))
+  const setup = $derived(!app.settings.firstRunComplete)
+  const restart = $derived(app.live && captureChanged(app.config, cfg))
+  const sections = [['Video', Video], ['Audio', AudioLines], ['Network', Globe], ['App', Settings2]] as const
+  const resolutions = ['', '1280x720', '1920x1080', '2560x1440', '3840x2160']
+  const devices = $derived(app.system?.audioDevices?.filter(d => d.id) ?? [])
+  const encoders = $derived(app.system?.encoders?.filter(e => e.type !== 'auto') ?? [])
+  const auto = $derived(encoders.find(e => e.available)?.label)
+  async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault()
+    const invalid = event.currentTarget.querySelector<HTMLInputElement>('input:invalid')
+    if (invalid) {
+      const fieldset = invalid.closest('fieldset')
+      const index = Array.from(event.currentTarget.querySelectorAll('fieldset')).findIndex(el => el === fieldset)
+      app.section = sections[index][0]
+      await tick()
+      invalid.reportValidity()
+      return
     }
+    const { destination, protocol, port } = app.network
+    app.save({...$state.snapshot(cfg), tunnel:destination, cloudflareProtocol:protocol, port},
+      { firstRunComplete:true, closeBehavior }, true)
   }
-
-  function cancel() {
-    dispatch('close');
-  }
-
-  async function saveNewPreset() {
-    if (!newPresetName.trim()) return;
-    try {
-      await SavePreset(newPresetName.trim(), config);
-      presets = (await ListPresets()) || [];
-      newPresetName = '';
-    } catch (err) {
-      error = err.toString();
-    }
-  }
-
-  async function authorize(provider) {
-    authMessage = '';
-    authUrl = '';
-    stopAuthPolling();
-    authPendingProvider = provider;
-    try {
-      const msg = await AuthorizeTunnel(provider);
-      if (msg && msg.startsWith('http')) {
-        authUrl = msg;
-        authMessage = 'Open this link to finish signing in — this updates automatically once you do.';
-        // Auth completes asynchronously in the browser; poll until the provider
-        // reports authorized so the user never has to hit Refresh themselves.
-        startAuthPolling(provider);
-      } else {
-        authMessage = msg;
-      }
-      tunnelProviders = (await GetTunnelProviders()) || [];
-    } catch (err) {
-      authMessage = err.toString();
-    } finally {
-      authPendingProvider = '';
-    }
-  }
-
-  // startAuthPolling re-checks provider status until the given provider becomes
-  // authorized (then announces success) or a few minutes pass. Uses a
-  // self-rescheduling timeout so slow status checks never overlap.
-  function startAuthPolling(provider) {
-    stopAuthPolling();
-    authPolling = true;
-    const deadline = Date.now() + 3 * 60 * 1000;
-    const tick = async () => {
-      if (!authPolling) return;
-      try {
-        const list = (await GetTunnelProviders()) || [];
-        tunnelProviders = list;
-        const p = list.find((x) => x.name === provider);
-        if (p && p.authorized) {
-          authMessage = `${p.label} signed in successfully.`;
-          authUrl = '';
-          stopAuthPolling();
-          return;
-        }
-      } catch (err) {
-        // transient; keep polling
-      }
-      if (!authPolling) return;
-      if (Date.now() > deadline) {
-        stopAuthPolling();
-        return;
-      }
-      authPollTimer = setTimeout(tick, 2500);
-    };
-    authPollTimer = setTimeout(tick, 2500);
-  }
-
-  function stopAuthPolling() {
-    authPolling = false;
-    if (authPollTimer) {
-      clearTimeout(authPollTimer);
-      authPollTimer = null;
-    }
-  }
-
-  async function refreshProviders() {
-    tunnelProviders = (await GetTunnelProviders()) || [];
-  }
-
-  onDestroy(stopAuthPolling);
-
-  async function removePreset(name) {
-    try {
-      await DeletePreset(name);
-      presets = (await ListPresets()) || [];
-    } catch (err) {
-      error = err.toString();
-    }
-  }
-
-  // What Auto resolves to: the first working encoder, in the same priority
-  // order the server uses (NVENC, Quick Sync, AMF, then CPU).
-  $: autoEncoderLabel = systemInfo?.encoders?.find(e => e.available && e.type !== 'auto')?.label;
-  // A saved output device that isn't connected right now (streams silence).
-  $: savedDeviceMissing = config.audioDevice &&
-    systemInfo && !(systemInfo.audioDevices || []).some(d => d.id === config.audioDevice);
-
-  const resolutionOptions = ['1920x1080', '2560x1440', '1280x720'];
-  const fpsOptions = [30, 60, 120];
 </script>
 
-<div class="max-w-2xl mx-auto p-8">
-  <div class="flex justify-between items-center mb-6">
-    <h1 class="text-2xl font-semibold">Settings</h1>
-    <button on:click={cancel} class="text-slate-400 hover:text-slate-200 text-sm">Back to Dashboard</button>
+<form novalidate onsubmit={submit}>
+  <div class="heading row">
+    <h1>{setup ? 'Set up VRShare' : 'Settings'}</h1>
+    <span class="spacer"></span>
+    <button type="button" class="plain" disabled={app.scanning || app.busy} onclick={() => app.detect()}><RefreshCw size={16}/>{app.scanning ? 'Scanning…' : 'Refresh devices'}</button>
   </div>
-
-  {#if error}
-    <div class="bg-red-900/50 border border-red-700 rounded-md p-3 mb-4 text-red-300 text-sm">{error}</div>
-  {/if}
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-3 text-slate-300">Video</h2>
-    <div class="grid grid-cols-2 gap-4">
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Encoder</label>
-        <select bind:value={config.encoder} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          <option value="auto">Auto ({autoEncoderLabel || 'best available'})</option>
-          {#each (systemInfo?.encoders || []) as enc}
-            <option value={enc.type} disabled={!enc.available}>{enc.label}</option>
-          {/each}
-        </select>
-      </div>
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Monitor</label>
-        <select bind:value={config.monitor} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          {#each (systemInfo?.monitors || []) as mon}
-            <option value={mon.index}>{mon.name} - {mon.resolution}</option>
-          {/each}
-        </select>
-      </div>
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Resolution</label>
-        <select bind:value={config.resolution} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          <option value="">Native</option>
-          {#each resolutionOptions as res}
-            <option value={res}>{res}</option>
-          {/each}
-        </select>
-      </div>
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">FPS</label>
-        <select bind:value={config.fps} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          {#each fpsOptions as f}
-            <option value={f}>{f}</option>
-          {/each}
-        </select>
-      </div>
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Bitrate (kbps)</label>
-        <input type="number" bind:value={config.bitrate} min="100" max="50000"
-          class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5" />
-      </div>
-    </div>
-  </section>
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-3 text-slate-300">Audio</h2>
-    <div class="flex items-center gap-4 mb-3">
-      <label class="text-sm text-slate-300">Enable audio capture</label>
-      <input type="checkbox" bind:checked={config.audio} class="rounded" />
-    </div>
-    {#if config.audio}
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Audio Source</label>
-        <select bind:value={config.audioDevice} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          {#each (systemInfo?.audioDevices || []) as dev}
-            <option value={dev.id}>{dev.name}</option>
-          {/each}
-          {#if savedDeviceMissing}
-            <option value={config.audioDevice}>Saved device (not connected — sending silence)</option>
-          {/if}
-        </select>
-        <p class="text-xs text-slate-500 mt-1">Pick an output device to stream only what plays on it — e.g. send music to one device and keep calls or mic monitoring on another.</p>
-      </div>
-      <div class="mt-3">
-        <label class="text-xs text-slate-400 block mb-1">Volume Boost ({config.audioGain ?? 6} dB)</label>
-        <input type="range" bind:value={config.audioGain} min="-20" max="30" step="1"
-          class="w-full accent-sky-500" />
-        <div class="flex justify-between text-xs text-slate-600 mt-0.5">
-          <span>-20 dB</span>
-          <span>0 dB</span>
-          <span>+30 dB</span>
-        </div>
-      </div>
-      <div class="mt-3">
-        <label class="text-xs text-slate-400 block mb-1">Audio sync offset ({config.audioOffsetMs ?? 0} ms)</label>
-        <input type="range" bind:value={config.audioOffsetMs} min="-1000" max="1000" step="10"
-          class="w-full accent-sky-500" />
-        <div class="flex justify-between text-xs text-slate-600 mt-0.5">
-          <span>audio earlier</span>
-          <span>0</span>
-          <span>audio later</span>
-        </div>
-        <p class="text-xs text-slate-500 mt-1">Increase if audio lags behind video; decrease if audio is ahead. Saving re-applies it to a running stream.</p>
-      </div>
-    {/if}
-  </section>
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-3 text-slate-300">Network</h2>
-    <div class="grid grid-cols-2 gap-4">
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Port</label>
-        <input type="number" bind:value={config.port} min="1" max="65535"
-          class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5" />
-      </div>
-      <div>
-        <label class="text-xs text-slate-400 block mb-1">Tunnel Provider</label>
-        <select bind:value={config.tunnel} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5">
-          <option value="">None</option>
-          <option value="cloudflare">Cloudflare</option>
-          <option value="tailscale">Tailscale</option>
-        </select>
-      </div>
-    </div>
-  </section>
-
-  <section class="mb-6">
-    <div class="flex justify-between items-center mb-3">
-      <h2 class="text-lg font-semibold text-slate-300">Tunnel Providers</h2>
-      <button on:click={refreshProviders} class="text-sky-400 hover:text-sky-300 text-xs">Refresh</button>
-    </div>
-    {#if authMessage}
-      <div class="bg-slate-800 border border-slate-700 rounded-md p-3 mb-3 text-slate-300 text-sm">
-        <div>{authMessage}</div>
-        {#if authUrl}
-          <a href={authUrl} target="_blank" rel="noreferrer"
-            class="text-sky-400 hover:text-sky-300 break-all underline mt-1 inline-block">{authUrl}</a>
-        {/if}
-      </div>
-    {/if}
-    <div class="space-y-2">
-      {#each tunnelProviders as provider}
-        <div class="flex items-center justify-between bg-slate-800 rounded-md px-4 py-3">
-          <div>
-            <div class="font-medium text-slate-200">{provider.label}</div>
-            <div class="text-xs mt-0.5 {provider.authorized ? 'text-green-400' : provider.installed ? 'text-yellow-400' : 'text-slate-500'}">
-              {provider.statusText}
-            </div>
-          </div>
-          <div>
-            {#if !provider.installed}
-              <span class="text-xs text-slate-500">Not installed</span>
-            {:else if !provider.authorized}
-              <button on:click={() => authorize(provider.name)} disabled={authPendingProvider !== ''}
-                class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs px-3 py-1 rounded transition-colors">
-                {authPendingProvider === provider.name ? 'Signing in…' : 'Sign In'}
-              </button>
-            {:else}
-              <span class="text-xs text-green-400">Ready</span>
-            {/if}
-          </div>
-        </div>
+  <div class="layout">
+    <nav aria-label="Settings sections">
+      {#each sections as [name, Icon]}
+        <button type="button" aria-current={app.section === name ? 'page' : undefined} onclick={() => app.section = name}><Icon size={18}/>{name}</button>
       {/each}
+    </nav>
+    <div class="scroll">
+      <fieldset hidden={app.section !== 'Video'} disabled={app.busy}>
+        <label>Display
+          <select bind:value={cfg.monitor}>
+            {#if !app.monitors.some(m => m.index === cfg.monitor)}<option value={cfg.monitor}>Display {cfg.monitor+1} · {app.scanning ? 'Scanning…' : 'Saved'}</option>{/if}
+            {#each app.monitors as mon}<option value={mon.index}>Display {mon.index+1}{mon.isPrimary ? ' · Primary' : ''}{mon.resolution.includes('x') ? ' · ' + dimensions(mon.resolution) : ''}</option>{/each}
+          </select>
+        </label>
+        <label>Resolution
+          <select bind:value={cfg.resolution}>
+            {#each resolutions as res}<option value={res}>{dimensions(res) || 'Native'}</option>{/each}
+            {#if !resolutions.includes(cfg.resolution)}<option value={cfg.resolution}>{dimensions(cfg.resolution)}</option>{/if}
+          </select>
+        </label>
+        <label>Frame rate (fps)<input required type="number" min="1" max="120" bind:value={cfg.fps}/></label>
+        <label>Target bitrate (kbps)<input required type="number" min="100" max="50000" bind:value={cfg.bitrate}/></label>
+        <label class="wide">Encoder
+          <select bind:value={cfg.encoder}>
+            <option value="auto">Auto · {auto || 'Detect on start'}</option>
+            {#each encoders as enc}
+              <option value={enc.type} disabled={!enc.available}>{enc.label}{enc.available ? '' : ' · Unavailable'}</option>
+            {/each}
+            {#if cfg.encoder !== 'auto' && !encoders.some(e => e.type === cfg.encoder)}<option value={cfg.encoder}>{cfg.encoder} · Saved</option>{/if}
+          </select>
+        </label>
+        <p class="wide">Auto checks for hardware encoding each time you start a stream.</p>
+      </fieldset>
+      <fieldset hidden={app.section !== 'Audio'} disabled={app.busy}>
+        <label class="wide toggle"><input type="checkbox" disabled={app.live} bind:checked={cfg.audio}/> Capture audio {app.live ? '· Stop the stream to change this' : ''}</label>
+        <label class="wide">Audio source
+          <select disabled={!cfg.audio} bind:value={cfg.audioDevice}>
+            <option value="">All system audio except VRChat</option>
+            {#each devices as device}<option value={device.id}>{device.name}</option>{/each}
+            {#if cfg.audioDevice && !devices.some(d => d.id === cfg.audioDevice)}
+              <option value={cfg.audioDevice}>{app.scanning ? 'Finding saved device…' : 'Saved device disconnected · Sending silence'}</option>
+            {/if}
+          </select>
+        </label>
+        <label>Gain · {signed(cfg.audioGain)} dB<input disabled={!cfg.audio} type="range" min="-20" max="30" bind:value={cfg.audioGain}/></label>
+        <label>Sync offset (ms)<input disabled={!cfg.audio} required type="number" min="-5000" max="5000" bind:value={cfg.avSyncOffsetMs}/></label>
+        <p class="wide">If audio is late, use a positive offset to play it earlier. If audio is early, use a negative offset. Start at 0 ms.</p>
+      </fieldset>
+      <fieldset class="network" hidden={app.section !== 'Network'} disabled={!!app.pending}>
+        <label>Destination
+          <select bind:value={app.network.destination} disabled={!!app.network.action}>
+            {#each Object.entries(destinations) as [id, name]}<option value={id}>{name}</option>{/each}
+          </select>
+        </label>
+        <label>Local port<input type="number" required min="1" max="65535" bind:value={app.network.port} disabled={app.live}/></label>
+        {#if app.section === 'Network'}<div class="wide"><Providers {app}/></div>{/if}
+      </fieldset>
+      <fieldset hidden={app.section !== 'App'} disabled={app.busy}>
+        <label class="wide">When I close VRShare
+          <select bind:value={closeBehavior}>
+            <option value="tray">Minimize and keep streaming</option>
+            <option value="quit">Quit and stop streaming</option>
+          </select>
+        </label>
+        <p class="wide">FFmpeg {app.ffmpeg ? 'is installed.' : 'is required to start streaming.'}</p>
+        {#if !app.ffmpeg}<button type="button" onclick={() => app.install()}>{app.pending === 'Downloading' ? 'Downloading…' : 'Download FFmpeg'}</button>{/if}
+      </fieldset>
     </div>
-  </section>
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-3 text-slate-300">App</h2>
-    <div>
-      <label class="text-xs text-slate-400 block mb-1">When window is closed</label>
-      <select bind:value={settings.closeBehavior} class="w-full bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5 max-w-xs">
-        <option value="tray">Minimize to system tray</option>
-        <option value="quit">Quit application</option>
-      </select>
-    </div>
-  </section>
-
-  <section class="mb-6">
-    <h2 class="text-lg font-semibold mb-3 text-slate-300">Presets</h2>
-    <div class="flex gap-2 mb-3">
-      <input type="text" bind:value={newPresetName} placeholder="New preset name..."
-        class="flex-1 bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1.5" />
-      <button on:click={saveNewPreset} class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-1.5 rounded text-sm">
-        Save Current
-      </button>
-    </div>
-    {#each presets as preset}
-      <div class="flex justify-between items-center bg-slate-800 rounded px-3 py-2 mb-1">
-        <span class="text-sm">{preset.name}</span>
-        <button on:click={() => removePreset(preset.name)} class="text-red-400 hover:text-red-300 text-xs">Delete</button>
-      </div>
-    {/each}
-  </section>
-
-  <div class="flex gap-3 pt-4 border-t border-slate-800">
-    <button on:click={save} class="bg-blue-600 hover:bg-blue-500 text-white font-semibold px-6 py-2 rounded-md transition-colors">
-      {saved ? 'Saved!' : 'Save'}
-    </button>
-    <button on:click={cancel} class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-6 py-2 rounded-md transition-colors">
-      Cancel
-    </button>
   </div>
-</div>
+  <footer>
+    {#if app.networkDirty}<p>{app.network.destination ? 'Public sharing · Anyone with the link can watch.' : 'Local only · Same network required.'}</p>
+    {:else if setup}<p>You can change these settings later.</p>
+    {:else if restart}<p>Viewers may see a brief pause.</p>{/if}
+    <span class="spacer"></span>
+    {#if !setup}<button type="button" disabled={app.busy} onclick={() => {app.network.reset(app.config); app.page = 'Stream'}}>Cancel</button>{/if}
+    <button class="primary" disabled={app.busy}>{app.pending === 'Saving' ? 'Saving…' : setup ? 'Finish setup' : restart ? 'Save & restart capture' : 'Save settings'}</button>
+  </footer>
+</form>
+
+<style>
+  form { display:flex; flex-direction:column; flex:1; min-height:0 }
+  .layout { display:grid; grid-template-columns:21% 1fr; flex:1; min-height:0; padding:0 var(--inset); gap:var(--inset) }
+  .heading { padding:clamp(9px,3vh,26px) var(--inset) }
+  nav { display:flex; flex-direction:column; gap:4px; overflow:auto }
+  nav button { flex:none; background:transparent; justify-content:start; color:var(--muted); border:0 }
+  nav button[aria-current] { background:#72edc412; color:var(--mint) }
+  fieldset { padding:1px 3px 20px; margin:0; border:0; min-width:0; max-width:820px }
+  fieldset:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 22px }
+  fieldset.network:not([hidden]) { grid-template-columns:minmax(0,2fr) minmax(125px,1fr); gap:12px 16px }
+  .wide { grid-column:1/-1 }
+  label { display:flex; flex-direction:column; gap:7px; font-weight:700 }
+  .toggle { flex-direction:row; align-items:center }
+  input[type=range] { height:36px; margin:0 }
+  input[type=checkbox] { width:18px; height:18px; margin:0 }
+  p { font-size:13px }
+</style>

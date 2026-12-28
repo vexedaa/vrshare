@@ -27,22 +27,25 @@ const maxLogEntries = 500
 
 // Server orchestrates the streaming pipeline: FFmpeg, HLS, audio, and tunnel.
 type Server struct {
-	cfg        config.Config
-	mu         sync.Mutex
-	status     string
-	startTime  time.Time
-	streamURL  string
-	localURL   string // local-network URL; the fallback when no tunnel is up
-	errMsg     string
-	tunnelErr  string // last tunnel failure, surfaced to the UI (empty = healthy)
+	cfg               config.Config
+	mu                sync.Mutex
+	status            string
+	startTime         time.Time
+	streamURL         string
+	localURL          string // local-network URL; the fallback when no tunnel is up
+	errMsg            string
+	tunnelErr         string // last tunnel failure, surfaced to the UI (empty = healthy)
+	tunnelApprovalURL string
 
 	// Server-level context (HLS, janitor, tunnel, audio)
-	srvCancel  context.CancelFunc
-	srvCtx     context.Context
+	srvCancel context.CancelFunc
+	srvCtx    context.Context
 
 	// FFmpeg-level context (can be restarted independently)
 	ffmpegCancel context.CancelFunc
 	ffmpegDone   chan struct{}
+	captureMu    sync.Mutex // serializes RestartCapture with itself and with Stop
+	tsBase       time.Time  // session start; every FFmpeg in the session rebases output timestamps to it
 
 	hlsSrv     *hls.Server
 	httpSrv    *http.Server
@@ -147,6 +150,7 @@ func (s *Server) Start(ctx context.Context) error {
 	ip := getOutboundIP()
 	s.mu.Lock()
 	s.localURL = fmt.Sprintf("http://%s:%d/stream.m3u8", ip, s.cfg.Port)
+	s.tunnelApprovalURL = ""
 	s.streamURL = s.localURL
 	s.tunnelErr = ""
 	s.mu.Unlock()
@@ -193,6 +197,9 @@ func (s *Server) Start(ctx context.Context) error {
 		go ac.start(s.srvCtx)
 	}
 
+	// One timestamp base for the whole session, so capture restarts continue
+	// the timeline instead of sending viewers' players back to zero.
+	s.tsBase = time.Now()
 	if err := s.startFFmpeg(); err != nil {
 		s.srvCancel()
 		s.httpSrv.Shutdown(context.Background())
@@ -221,9 +228,7 @@ func (s *Server) resolveEncoder() {
 }
 
 // discardStaleAudio drops audio that piled up while no FFmpeg was reading the
-// pipe (between a crash or restart and the next launch). Feeding that backlog
-// to the new process would leave audio that far behind video for the rest of
-// the session — up to the full ~2.5s buffer after a crash-loop fallback.
+// pipe (between a crash or restart and the next launch).
 func (s *Server) discardStaleAudio() {
 	if s.audio == nil {
 		return
@@ -240,8 +245,11 @@ func (s *Server) startFFmpeg() error {
 	encoder := s.encoder
 	useDDAgrab := s.useDDAgrab
 
-	s.stats = NewStatsParser(os.Stderr)
-	s.stats.LogFunc = func(line string) { s.log("FFmpeg: " + line) }
+	stats := NewStatsParser(os.Stderr)
+	stats.LogFunc = func(line string) { s.log("FFmpeg: " + line) }
+	s.mu.Lock()
+	s.stats = stats
+	s.mu.Unlock()
 
 	ffCtx, ffCancel := context.WithCancel(s.srvCtx)
 	s.ffmpegCancel = ffCancel
@@ -273,9 +281,9 @@ func (s *Server) startFFmpeg() error {
 				s.log("FFmpeg: " + c.label)
 			}
 
-			args := ffmpeg.BuildArgs(s.cfg, c.encoder, s.segDir, c.useDDAgrab)
+			args := ffmpeg.BuildArgs(s.Config(), c.encoder, s.segDir, c.useDDAgrab, s.tsBase)
 			mgr := ffmpeg.NewManager(s.ffmpegPath, s.segDir)
-			mgr.StderrWriter = s.stats
+			mgr.StderrWriter = stats
 			mgr.LogFunc = func(msg string) { s.log("FFmpeg: " + msg) }
 			mgr.MaxRestarts = 2 // fewer retries per config before falling back
 			mgr.BeforeStart = s.discardStaleAudio
@@ -299,8 +307,15 @@ func (s *Server) startFFmpeg() error {
 // RestartCapture stops only FFmpeg and relaunches it with current config.
 // The HLS server, tunnel, and audio capturer stay running.
 func (s *Server) RestartCapture() error {
+	// Two overlapping restarts would both wait on the same FFmpeg exit and then
+	// each launch a new FFmpeg, orphaning one that keeps capturing, encoding,
+	// reading the shared audio pipe and writing the same segment files until
+	// the stream is stopped.
+	s.captureMu.Lock()
+	defer s.captureMu.Unlock()
+
 	s.mu.Lock()
-	if s.status != "streaming" {
+	if s.status != "streaming" || s.srvCtx.Err() != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("not streaming")
 	}
@@ -348,14 +363,20 @@ func (s *Server) startTunnel() {
 
 // startTunnelLocked is startTunnel's body; the caller must hold tunnelMu.
 func (s *Server) startTunnelLocked() {
-	provider := s.cfg.Tunnel
+	cfg := s.Config()
+	provider := cfg.Tunnel
 	if provider == "" {
 		return
 	}
 
 	s.log("Starting tunnel: " + provider)
-	tun, err := tunnel.Start(s.srvCtx, provider, s.cfg.Port)
+	tun, err := tunnel.Start(s.srvCtx, provider, cfg.Port, cfg.CloudflareProtocol)
 	if err != nil {
+		if approval, ok := err.(*tunnel.ApprovalRequired); ok {
+			s.mu.Lock()
+			s.tunnelApprovalURL = approval.URL
+			s.mu.Unlock()
+		}
 		s.setTunnelError(fmt.Sprintf("%s tunnel failed: %v", provider, err))
 		s.log("Tunnel error: " + err.Error())
 		return
@@ -386,24 +407,19 @@ func (s *Server) startTunnelLocked() {
 // dropping the stream. Returns an error describing the failure if the new
 // tunnel doesn't come up.
 func (s *Server) RestartTunnel() error {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
 	s.mu.Lock()
 	streaming := s.status == "streaming"
-	provider := s.cfg.Tunnel
 	s.mu.Unlock()
 	if !streaming {
 		return fmt.Errorf("not streaming")
 	}
-	if provider == "" {
-		return fmt.Errorf("no tunnel provider selected")
-	}
-
-	s.tunnelMu.Lock()
-	defer s.tunnelMu.Unlock()
-
 	// Drop the old tunnel and revert to the local URL while reconnecting.
 	s.mu.Lock()
 	old := s.tun
 	s.tun = nil
+	s.tunnelApprovalURL = ""
 	s.streamURL = s.localURL
 	s.tunnelErr = ""
 	s.mu.Unlock()
@@ -444,10 +460,13 @@ func (s *Server) monitorTunnel(tun *tunnel.Tunnel, ctx context.Context) {
 		s.mu.Lock()
 		active := s.tun == tun && s.status == "streaming"
 		provider := s.cfg.Tunnel
+		if active && ctx.Err() == nil {
+			s.streamURL = s.localURL
+			s.tunnelErr = provider + " tunnel stopped unexpectedly — click Retry to reconnect"
+		}
 		s.mu.Unlock()
 		if active && ctx.Err() == nil {
 			s.log("Tunnel process exited unexpectedly")
-			s.setTunnelError(provider + " tunnel stopped unexpectedly — click Retry to reconnect")
 		}
 	}
 }
@@ -482,6 +501,9 @@ func (s *Server) Stop() error {
 	// process-tree kill must run before context cancellation kills only the
 	// parent and orphans the child. Serialized with startTunnel/RestartTunnel.
 	s.stopTunnel()
+	// Wait out any in-flight restart, so it can't launch an FFmpeg after the
+	// wait below; once the context is cancelled, queued restarts bail out.
+	s.captureMu.Lock()
 	// Cancel server context (stops FFmpeg, janitor, audio)
 	if s.srvCancel != nil {
 		s.srvCancel()
@@ -490,6 +512,7 @@ func (s *Server) Stop() error {
 	if s.ffmpegDone != nil {
 		<-s.ffmpegDone
 	}
+	s.captureMu.Unlock()
 	// Close audio pipe read-end (write-end is closed by AsyncWriter)
 	if s.audioPipe != nil {
 		s.audioPipe.Close()
@@ -519,18 +542,20 @@ func (s *Server) Stop() error {
 func (s *Server) State() StreamState {
 	s.mu.Lock()
 	state := StreamState{
-		Status:      s.status,
-		Error:       s.errMsg,
-		StreamURL:   s.streamURL,
-		TunnelError: s.tunnelErr,
+		TunnelApprovalURL: s.tunnelApprovalURL,
+		Status:            s.status,
+		Error:             s.errMsg,
+		StreamURL:         s.streamURL,
+		TunnelError:       s.tunnelErr,
 	}
 	if s.status == "streaming" {
 		state.Uptime = time.Since(s.startTime)
 	}
+	stats := s.stats
 	s.mu.Unlock()
 
-	if s.stats != nil {
-		es := s.stats.Latest()
+	if stats != nil {
+		es := stats.Latest()
 		state.FPS = es.FPS
 		state.Bitrate = es.Bitrate
 		state.DroppedFrames = es.DroppedFrames
@@ -545,11 +570,15 @@ func (s *Server) State() StreamState {
 
 // Config returns the current configuration.
 func (s *Server) Config() config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.cfg
 }
 
 // SetConfig updates the configuration (only effective before next Start).
 func (s *Server) SetConfig(cfg config.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cfg = cfg
 }
 

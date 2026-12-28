@@ -1,248 +1,194 @@
-<script>
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { StartStream, StopStream, RestartStream, GetState, GetConfig, SaveConfig, GetLogEntries, DetectSystem, SwitchMonitor, HasFFmpeg, DownloadFFmpeg, RetryTunnel } from '../../wailsjs/go/gui/App';
-  import { EventsOn, ClipboardSetText } from '../../wailsjs/runtime/runtime';
-  import StatsRow from './StatsRow.svelte';
-  import EventLog from './EventLog.svelte';
-  import PresetPicker from './PresetPicker.svelte';
+<script lang="ts">
+  import { Monitor, Check, RefreshCw, Radio, Cpu, Video, Gauge, AudioLines, Globe,
+    ChevronRight, Layers, Copy, Square, RotateCw, Download } from '@lucide/svelte'
+  import type { Session, Section } from './session.svelte'
+  import { destinations, dimensions, encoders, signed, video } from './format'
+  import { BrowserOpenURL } from '../../wailsjs/runtime/runtime'
 
-  const dispatch = createEventDispatcher();
-
-  let state = { status: 'idle' };
-  let config = {};
-  let logEntries = [];
-  let monitors = [];
-  let copied = false;
-  let error = '';
-  let ffmpegMissing = false;
-  let downloading = false;
-  let unsubState;
-  let unsubLog;
-
-  onMount(async () => {
-    state = await GetState();
-    config = await GetConfig();
-    logEntries = (await GetLogEntries()) || [];
-    ffmpegMissing = !(await HasFFmpeg());
-    const sysInfo = await DetectSystem();
-    monitors = sysInfo.monitors || [];
-    unsubState = EventsOn('stream:state', (s) => { state = s; });
-    unsubLog = EventsOn('stream:log', (entries) => { logEntries = entries || []; });
-  });
-
-  onDestroy(() => {
-    unsubState?.();
-    unsubLog?.();
-  });
-
-  async function start() {
-    error = '';
-    try {
-      await StartStream();
-      state = await GetState();
-    } catch (err) {
-      error = err.toString();
-      state = await GetState();
-      // Check if it's an FFmpeg issue
-      ffmpegMissing = !(await HasFFmpeg());
-    }
-  }
-
-  async function installFFmpeg() {
-    downloading = true;
-    error = '';
-    try {
-      await DownloadFFmpeg();
-      ffmpegMissing = false;
-    } catch (err) {
-      error = 'FFmpeg download failed: ' + err.toString();
-    }
-    downloading = false;
-  }
-
-  async function stop() {
-    try {
-      await StopStream();
-      state = await GetState();
-    } catch (err) {
-      console.error('Stop failed:', err);
-    }
-  }
-
-  async function restart() {
-    try {
-      await RestartStream();
-      state = await GetState();
-      config = await GetConfig();
-    } catch (err) {
-      console.error('Restart failed:', err);
-    }
-  }
-
-  async function changeVolume() {
-    try {
-      await SaveConfig(config);
-      await RestartStream();
-      config = await GetConfig();
-    } catch (err) {
-      console.error('Volume change failed:', err);
-    }
-  }
-
-  async function switchDisplay(index) {
-    try {
-      await SwitchMonitor(index);
-      config = await GetConfig();
-    } catch (err) {
-      console.error('Switch monitor failed:', err);
-    }
-  }
-
-  function copyURL() {
-    ClipboardSetText(state.streamURL);
-    copied = true;
-    setTimeout(() => copied = false, 2000);
-  }
-
-  let retryingTunnel = false;
-  async function retryTunnel() {
-    retryingTunnel = true;
-    try {
-      await RetryTunnel();
-    } catch (err) {
-      // The failure is reflected in state.tunnelError via polling.
-    } finally {
-      state = await GetState();
-      retryingTunnel = false;
-    }
-  }
-
-  function formatUptime(ns) {
-    if (!ns) return '00:00:00';
-    const totalSec = Math.floor(ns / 1e9);
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-
-  $: streaming = state.status === 'streaming';
+  let { app }: { app: Session } = $props()
+  const cfg = $derived(app.config)
+  const stream = $derived(app.stream)
+  const audio = $derived(!cfg.audio ? 'Off' : (cfg.audioDevice ? 'Device' : 'System') + ' · ' + signed(cfg.audioGain) + ' dB')
+  const rows = $derived([
+    { title: 'Video', value: video(cfg), icon: Video, section: 'Video' },
+    { title: 'Encoder', value: encoders[cfg.encoder], icon: Cpu, section: 'Video' },
+    { title: 'Bitrate', value: cfg.bitrate / 1000 + ' Mbps', icon: Gauge, section: 'Video' },
+    { title: 'Audio', value: audio, icon: AudioLines, section: 'Audio' },
+    { title: 'Network', value: destinations[cfg.tunnel], icon: Globe, section: 'Network' }
+  ] as const)
+  const missing = $derived(app.monitors.length > 0 && !app.monitor)
+  const copied = $derived(app.copied && app.copied === stream.streamURL)
+  function open(section: Section) { app.edit(section) }
 </script>
 
-<div class="flex justify-between items-center px-6 py-4 border-b border-slate-800">
-  <div class="flex items-center gap-3">
-    <div class="w-2.5 h-2.5 rounded-full {streaming ? 'bg-green-500 shadow-[0_0_6px_theme(colors.green.500)]' : 'bg-slate-500'}"></div>
-    <span class="font-semibold">{streaming ? 'Streaming' : 'Idle'}</span>
-    {#if streaming}
-      <span class="text-slate-500">|</span>
-      <span class="text-slate-400">{formatUptime(state.uptime)}</span>
-    {/if}
+{#if !app.ffmpeg && !app.live}
+  <div class="notice"><span>Install FFmpeg to capture and encode your screen.</span>
+    <button disabled={app.busy} onclick={() => app.install()}><Download size={16}/>{app.pending === 'Downloading' ? 'Downloading…' : 'Download FFmpeg'}</button>
   </div>
-  <div class="flex items-center gap-4">
-    {#if streaming}
-      <div class="bg-slate-800 rounded-md px-3 py-1.5 flex items-center gap-2">
-        <code class="text-sky-400 text-sm">{state.streamURL}</code>
-        <button on:click={copyURL} class="text-slate-500 hover:text-slate-300 text-xs">
-          {copied ? 'Copied!' : '[copy]'}
-        </button>
-      </div>
-      <button on:click={restart} class="bg-slate-600 hover:bg-slate-500 text-white font-semibold px-4 py-1.5 rounded-md transition-colors">
-        Restart
-      </button>
-      <button on:click={stop} class="bg-red-600 hover:bg-red-500 text-white font-semibold px-4 py-1.5 rounded-md transition-colors">
-        Stop
-      </button>
-    {:else}
-      <PresetPicker disabled={streaming} />
-      <button on:click={start} class="bg-green-600 hover:bg-green-500 text-slate-900 font-semibold px-4 py-1.5 rounded-md transition-colors">
-        Start Stream
-      </button>
+{:else if stream.status === 'error' && !app.error}
+  <div class="notice" role="alert"><span>{stream.error}</span><button onclick={() => app.page = 'Logs'}>View logs</button></div>
+{:else if app.live && stream.tunnelError}
+  <div class="notice" role="alert"><span>Local link only. {stream.tunnelError}</span>
+    {#if stream.tunnelApprovalURL}
+      <button onclick={() => BrowserOpenURL(stream.tunnelApprovalURL)}>Approve Funnel</button>
     {/if}
-  </div>
-</div>
-
-{#if streaming && state.tunnelError}
-  <div class="bg-yellow-900/40 border-b border-yellow-700/60 px-6 py-2.5 flex items-center justify-between gap-4">
-    <div class="text-yellow-300 text-sm">
-      ⚠ {state.tunnelError} — serving the local-network URL above for now.
-    </div>
-    <button on:click={retryTunnel} disabled={retryingTunnel}
-      class="bg-yellow-600 hover:bg-yellow-500 disabled:opacity-60 text-white text-xs px-3 py-1 rounded transition-colors whitespace-nowrap">
-      {retryingTunnel ? 'Retrying…' : 'Retry tunnel'}
-    </button>
+    <button disabled={app.busy} onclick={() => app.control('Retrying')}>{app.pending === 'Retrying' ? 'Retrying…' : 'Retry tunnel'}</button>
   </div>
 {/if}
 
-{#if streaming}
-  <StatsRow {state} />
-  <div class="grid grid-cols-[250px_1fr] min-h-[250px]">
-    <div class="p-4 border-r border-slate-800">
-      <div class="text-xs uppercase tracking-wide text-slate-500 mb-3">Active Config</div>
-      <div class="bg-slate-800 rounded-md p-3">
-        <div class="font-semibold">Current</div>
-        <div class="text-sm text-slate-400 mt-1">{config.resolution || 'Native'} @ {config.fps}fps</div>
-        <div class="text-sm text-slate-400">{config.bitrate}kbps - Port {config.port}</div>
-        <div class="text-sm text-slate-400">Audio: {config.audio ? 'On' : 'Off'}</div>
+{#if app.live}
+  <main class="live">
+    <div class="scene">
+      <h1>On air</h1>
+      <p><strong class={app.publicLink ? 'public' : 'local'}>{app.publicLink ? 'Public link' : 'Local only'}</strong>　·　Display {cfg.monitor + 1}　·　{video(cfg)}</p>
+      <div class="link">
+        <input aria-label="Stream URL" readonly value={stream.streamURL} onclick={e => e.currentTarget.select()}/>
+        <button class="primary" disabled={!stream.streamURL || app.busy} onclick={() => app.copy()}>
+          {#if copied}<Check size={17}/>Copied{:else}<Copy size={17}/>Copy link{/if}
+        </button>
       </div>
-      <button on:click={() => dispatch('openSettings')} class="text-sky-400 hover:text-sky-300 text-sm mt-4">
-        Settings
-      </button>
-      {#if monitors.length > 1}
-        <div class="mt-4">
-          <div class="text-xs uppercase tracking-wide text-slate-500 mb-2">Display</div>
-          <div class="flex gap-1">
-            {#each monitors as mon}
-              <button
-                on:click={() => switchDisplay(mon.index)}
-                class="w-9 h-7 rounded text-xs font-bold transition-colors flex items-center justify-center {config.monitor === mon.index ? 'bg-sky-600 text-white' : 'bg-slate-700 text-slate-400 hover:bg-slate-600'}"
-                title="{mon.name} ({mon.resolution})"
-              >
-                {mon.index + 1}
-              </button>
-            {/each}
-          </div>
-        </div>
-      {/if}
-      {#if config.audio}
-        <div class="mt-4">
-          <div class="text-xs uppercase tracking-wide text-slate-500 mb-2">Volume ({config.audioGain ?? 6} dB)</div>
-          <input type="range" bind:value={config.audioGain} min="-20" max="30" step="1"
-            on:change={changeVolume}
-            class="w-full accent-sky-500" />
-        </div>
-      {/if}
+      {#if app.checkedURL === stream.streamURL && app.linkCheck}<p class="result" role="status">{app.linkCheck}</p>{/if}
     </div>
-    <EventLog entries={logEntries} />
-  </div>
+    <dl>
+      <div><dt>Viewers</dt><dd>{stream.viewerCount}</dd></div>
+      <div><dt>Frame rate</dt><dd>{stream.fps ? stream.fps.toFixed(1) : '—'} <span>fps</span></dd></div>
+      <div><dt>Speed</dt><dd>{stream.speed ? stream.speed.toFixed(2) + '×' : '—'}</dd></div>
+      <div><dt>Dropped frames</dt><dd>{stream.droppedFrames}</dd></div>
+      <div><dt>{stream.bitrate ? 'Bitrate' : 'Target bitrate'}</dt><dd>{(stream.bitrate || cfg.bitrate) / 1000} <span>Mbps</span></dd></div>
+    </dl>
+    <div class="shortcuts">
+      {#if app.monitors.length > 1}
+        <div class="switcher">
+          <Monitor size={18}/>
+          {#each app.monitors as monitor}
+            <button aria-pressed={cfg.monitor === monitor.index} aria-label="Display {monitor.index+1}"
+              title="Switch to display {monitor.index+1}" disabled={app.busy}
+              onclick={() => cfg.monitor !== monitor.index && app.save({...cfg, monitor:monitor.index})}>{monitor.index+1}</button>
+          {/each}
+        </div>
+      {:else}
+        <button onclick={() => open('Video')}><Monitor size={18}/>Display {cfg.monitor + 1}<ChevronRight size={15}/></button>
+      {/if}
+      {#each rows.slice(3) as row}
+        <button onclick={() => open(row.section)}><row.icon size={18}/>{row.title === 'Network' && !app.publicLink ? 'Local network' : row.value}<ChevronRight size={15}/></button>
+      {/each}
+    </div>
+  </main>
+  <footer>
+    <button disabled={app.busy} onclick={() => app.control('Restarting')}><RotateCw size={17}/>{app.pending === 'Restarting' ? 'Restarting…' : 'Restart capture'}</button>
+    {#if app.publicLink}
+      <button disabled={app.busy || app.checkingLink} onclick={() => app.checkLink()}><Globe size={17}/>{app.checkingLink ? 'Checking…' : 'Check link'}</button>
+    {/if}
+    <span class="spacer"></span>
+    <button class="danger go" disabled={app.busy} onclick={() => app.control('Stopping')}><Square size={14} fill="currentColor"/>{app.pending === 'Stopping' ? 'Stopping…' : 'Stop stream'}</button>
+  </footer>
 {:else}
-  <div class="flex items-center justify-center min-h-[350px] text-slate-600">
-    <div class="text-center">
-      {#if error}
-        <div class="bg-red-900/50 border border-red-700 rounded-md p-4 mb-4 text-red-300 text-sm text-left max-w-md mx-auto">
-          <div class="font-semibold mb-1">Failed to start stream</div>
-          {error}
-        </div>
-      {/if}
-      {#if ffmpegMissing}
-        <div class="bg-yellow-900/30 border border-yellow-700 rounded-md p-4 mb-4 max-w-md mx-auto">
-          <div class="font-semibold text-yellow-300 mb-2">FFmpeg not found</div>
-          <div class="text-sm text-yellow-200/70 mb-3">FFmpeg is required for screen capture and encoding.</div>
-          <button on:click={installFFmpeg} disabled={downloading}
-            class="bg-yellow-600 hover:bg-yellow-500 disabled:bg-yellow-800 text-white font-semibold px-4 py-1.5 rounded-md text-sm transition-colors">
-            {downloading ? 'Downloading...' : 'Download FFmpeg'}
-          </button>
-        </div>
-      {/if}
-      <div class="text-3xl mb-2">Ready to stream</div>
-      <div class="text-sm">Select a preset and click Start Stream</div>
-      <div class="flex gap-4 justify-center mt-4">
-        <button on:click={() => dispatch('openSettings')} class="text-sky-400 hover:text-sky-300 text-sm">
-          Settings
-        </button>
-        <button on:click={() => dispatch('openPastLogs')} class="text-sky-400 hover:text-sky-300 text-sm">
-          Past Logs
+  <main class="setup">
+    <section class="picker">
+      <div class="row">
+        <h1>Choose a display</h1><span class="spacer"></span>
+        <button class="icon plain" aria-label="Refresh devices" title="Refresh devices" disabled={app.scanning || app.busy} onclick={() => app.detect()}>
+          <RefreshCw size={17} class={app.scanning ? 'spin' : ''}/>
         </button>
       </div>
-    </div>
-  </div>
+      <div class={['screens', {single: app.monitors.length === 1}]}>
+        {#each app.monitors as monitor (monitor.index)}
+          <button class="screen" aria-pressed={monitor.index === cfg.monitor} aria-label="Display {monitor.index + 1}"
+            disabled={app.busy} onclick={() => monitor.index !== cfg.monitor && app.save({...cfg, monitor:monitor.index})}>
+            {monitor.index + 1}
+            {#if monitor.index === cfg.monitor}<span><Check size={15} strokeWidth={3}/></span>{/if}
+          </button>
+        {:else}
+          <p>{app.scanning ? 'Detecting displays…' : 'No displays detected. Refresh to scan again.'}</p>
+        {/each}
+      </div>
+      <div class="row detail">
+        <Monitor size={31} strokeWidth={1.6}/>
+        <div><h2>Display {cfg.monitor + 1}</h2>
+          <p>{missing ? 'Unavailable. Choose another display.' : [app.monitor?.resolution?.includes('x') ? dimensions(app.monitor.resolution) : '', app.monitor?.isPrimary ? 'Primary display' : ''].filter(Boolean).join('  ·  ')}</p>
+        </div>
+      </div>
+    </section>
+    <section class="output">
+      <small>Stream output</small>
+      {#each rows as row, i}
+        {#if i === 3}<small>Audio &amp; delivery</small>{/if}
+        <button disabled={app.busy} onclick={() => open(row.section)}>
+          <row.icon size={19}/>{row.title}<b class="truncate">{row.value}</b><ChevronRight size={16}/>
+        </button>
+      {/each}
+    </section>
+  </main>
+  <footer>
+    <Layers size={18}/><label for="preset">Preset</label>
+    <select id="preset" disabled={app.busy || !app.presets.length} value={app.currentPreset} onchange={e => app.applyPreset(e.currentTarget.value)}>
+      <option disabled value="">Custom</option>
+      {#each app.presets as preset}<option value={preset.name}>{preset.name}</option>{/each}
+    </select>
+    <span class="spacer"></span>
+    <button class="primary go" disabled={app.busy || !app.ffmpeg || missing || app.networkDirty} onclick={() => app.control('Starting')}>
+      <Radio size={21}/>{app.pending === 'Starting' || stream.status === 'starting' ? 'Starting…' : 'Start stream'}
+    </button>
+  </footer>
 {/if}
+
+<style>
+  .setup { display:grid; grid-template-columns:56% 44% }
+  .picker,.output { display:flex; flex-direction:column; min-width:0; padding:clamp(15px,4vh,38px) var(--inset); min-height:295px }
+  .picker { background:radial-gradient(#b1c9ed18 1px, transparent 1px) center/16px 16px,#0c121b; border-right:1px solid var(--edge) }
+  .screens { flex:1; display:flex; justify-content:safe center; align-items:safe center; gap:14px; overflow:auto; padding:9px 4px 21px; container-type:size }
+  .screen { position:relative; flex:none; font-size:30px; color:#a4adba; border:2px solid #48515f; background:#1a222d; border-radius:9px; box-shadow:inset 0 0 0 4px #0b1119; width:min(37cqw,145cqh); height:min(24cqw,90cqh); min-height:72px; min-width:100px }
+  .screen::after { content:''; position:absolute; height:4px; width:26%; border-radius:2px; top:calc(100% + 8px); background:#48515f }
+  .screen:hover:enabled { border-color:#97a8be }
+  .screen[aria-pressed=true],.screen[aria-pressed=true]:hover:enabled {
+    width:min(58cqw,180cqh); height:min(30cqw,94cqh); background: url(./repeater.svg) 95% center/cover;
+    border-color:var(--mint); color:white; text-shadow:0 2px 8px #000; justify-content:start; padding-left:7cqw; box-shadow:inset 0 0 0 4px #0b1119,0 6px 22px #42dbb224
+  }
+  .single .screen[aria-pressed=true],.single .screen[aria-pressed=true]:hover:enabled { width:min(88cqw,189cqh); height:min(45cqw,94cqh); font-size:36px; padding-left:11cqw }
+  .screen[aria-pressed=true]::after { background:var(--mint) }
+  .screen span { color:#09291f; background:var(--mint); position:absolute; right:10px; top:10px; border-radius:50%; width:20px; height:20px; display:grid; place-items:center }
+  .detail { min-height:50px; margin:8px 0 }
+  .detail p { font-size:13px }
+  .output { justify-content:center }
+  .output button { flex:1; min-height:36px; max-height:80px; justify-content:start; padding:0; border:none; border-bottom:1px solid var(--edge); border-radius:0; background:transparent; font-weight:500; color:var(--muted) }
+  .output button:hover:enabled { color:var(--mint); background:transparent }
+  .output button:last-child { border:none }
+  .output b { color:#f2f6f9; margin-left:auto }
+  .output small { margin-bottom:clamp(4px,1.5vh,14px) }
+  .output small:last-of-type { margin-top:clamp(13px,4vh,35px) }
+  footer label,footer :global(svg:first-child) { color:var(--muted) }
+  footer .go { color:#07231c; font-size:16px; height:clamp(40px,8vh,48px); padding:0 23px; border-radius:30px }
+  footer .danger { color:#ffb4af }
+  footer .go :global(svg) { color:inherit }
+  .live { display:flex; flex-direction:column }
+  .scene { background:url(./repeater.svg) center/100% 100%; flex:1; min-height:184px; display:flex; flex-direction:column; justify-content:center; padding:20px var(--inset); gap:8px }
+  .scene h1 { font-size:clamp(35px,8vh,58px) }
+  .scene p { color:#d2deee }
+  .scene .result { font-size:13px; max-width:55%; text-shadow:0 1px 3px #000 }
+  .public { color:var(--mint) }
+  .local { color:#ffce95 }
+  .link { margin-top:11px; display:flex; gap:7px; width:53% }
+  .link input { flex:1; font:12px var(--mono); background:#09111ed9!important; text-overflow:ellipsis }
+  .link button { min-width:105px }
+  dl,.shortcuts { display:flex; justify-content:space-between; padding:clamp(15px,4vh,40px) var(--inset); border-bottom:1px solid var(--edge) }
+  dt,dd span { font:13px Manrope,sans-serif; color:var(--muted) }
+  dd { font:clamp(21px,2.75vw,32px) var(--mono); margin-top:6px }
+  .shortcuts { padding-block:clamp(12px,3vh,26px); border:none }
+  .shortcuts button { background:none; border:none; padding:0 }
+  .switcher { display:flex; align-items:center; gap:6px; max-width:35%; overflow-x:auto }
+  .switcher button { flex:none; width:34px; height:34px; border:1px solid var(--edge) }
+  .switcher button[aria-pressed=true] { color:var(--mint); border-color:var(--mint); background:#72edc412 }
+  .shortcuts :global(svg:first-child) { color:var(--mint) }
+  .shortcuts :global(svg:last-child) { color:var(--muted) }
+  :global(.spin) { animation:turn 1s linear infinite }
+  @keyframes turn { to { transform:rotate(360deg) } }
+  @media(max-height:460px) {
+    .picker,.output { padding-block:7px; min-height:235px }
+    .detail { margin:0 }
+    .output small { margin-bottom:0 }
+    .output small:last-of-type { margin-top:7px }
+    .scene { min-height:125px; gap:1px; padding-block:6px }
+    .link { margin-top:4px }
+    dl,.shortcuts { padding-block:5px }
+  }
+</style>

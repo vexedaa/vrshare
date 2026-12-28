@@ -1,8 +1,32 @@
 package tunnel
 
 import (
+	"strings"
 	"testing"
 )
+
+func TestProviderCommandsAndURLs(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"Visit https://login.tailscale.com/a/test", "https://login.tailscale.com/a/test"},
+		{"https://login.tailscale.com.evil.example/a", ""},
+		{"https://name@login.tailscale.com/a", ""},
+		{"https://example.ts.net/", ""},
+		{"http://login.tailscale.com/a", ""},
+	} {
+		if got := TailscaleAuthURL(tc.input); got != tc.want {
+			t.Errorf("got %q for %q", got, tc.input)
+		}
+	}
+	if !tsURLRe.MatchString("https://machine.example.ts.net/") || tsURLRe.MatchString("https://test.ts.net.example") {
+		t.Fatal("Funnel hostname matching failed")
+	}
+	if got := strings.Join(cloudflareArgs(8080, "http2"), " "); got != "tunnel --url http://localhost:8080 --protocol http2" {
+		t.Fatal(got)
+	}
+	if got := strings.Join(cloudflareArgs(8080, ""), " "); got != "tunnel --url http://localhost:8080" {
+		t.Fatal(got)
+	}
+}
 
 func TestParseCloudflaredURL(t *testing.T) {
 	tests := []struct {

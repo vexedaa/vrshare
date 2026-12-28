@@ -81,6 +81,30 @@ export function AuthorizeTunnel(provider) {
   return window['go']['gui']['App']['AuthorizeTunnel'](provider);
 }
 
+export function CancelTailscaleLogin() {
+  return window.go.gui.App.CancelTailscaleLogin();
+}
+
+export function SwitchTailscaleAccount(id) {
+  return window.go.gui.App.SwitchTailscaleAccount(id);
+}
+
+export function LogoutTailscale() {
+  return window.go.gui.App.LogoutTailscale();
+}
+
+export function CheckShareLink() {
+  return window.go.gui.App.CheckShareLink();
+}
+
+export function DiagnosticReport(name) {
+  return window.go.gui.App.DiagnosticReport(name);
+}
+
+export function ExportDiagnostics(name) {
+  return window.go.gui.App.ExportDiagnostics(name);
+}
+
 export function RetryTunnel() {
   return window['go']['gui']['App']['RetryTunnel']();
 }

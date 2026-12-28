@@ -46,12 +46,14 @@ That's it. Your desktop is now streaming.
 
 Double-click `vrshare.exe` (or launch it without arguments from Explorer). The app opens with:
 
-- **Dashboard** — start/stop stream, see stream URL, viewer count, and event log
-- **Settings** — configure video (encoder, monitor, resolution, FPS, bitrate), audio, network (port, tunnel), presets, and tunnel provider authorization
+- **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, encoder speed, frame rate, dropped frames, and bitrate.
+- **Presets** — save and apply video and audio settings. Applying a preset preserves the destination, port and Cloudflare protocol.
+- **Logs** — inspect recent events and open past sessions. Select **Copy diagnostics** or **Export logs** for a filtered report of provider status, selected session events and recent debug events from this app launch. Reports omit URLs, account names and file paths. Raw logs can contain private information.
+- **Settings** — adjust video, audio, network, tunnel authorization, and close behavior.
 - **System tray** — minimizes to tray when closed (configurable). Right-click for quick actions, double-click to restore.
 - **Display switcher** — numbered buttons on the dashboard to switch monitors without opening settings
 
-Settings changes while streaming automatically restart the capture without dropping the stream URL or tunnel connection.
+Video and audio changes restart capture and can briefly interrupt playback. Changing providers or Cloudflare protocol replaces the share link. Choosing Local network stops the public tunnel. Stop streaming before changing accounts, changing the local port or enabling or disabling audio capture.
 
 ## CLI Mode
 
@@ -95,18 +97,20 @@ The stream URL is printed to the terminal and copied to your clipboard.
 
 Tunnels give you a public HTTPS URL so viewers outside your local network can watch — no port forwarding needed.
 
+Open **Settings → Network**. Network edits survive navigation until you save or cancel. Start a stream after saving and check the label next to the display name. If it says **Local only**, remote viewers cannot use that URL. Retry a failed tunnel or change providers. **Check link** requests the public playlist from the host PC. It cannot confirm playback on a remote headset.
+
 ### Cloudflare (no account required)
 
 1. Install `cloudflared`: `choco install cloudflared` or [download here](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-2. Select "Cloudflare" as tunnel provider in Settings (or use `--tunnel cloudflare`)
-3. A temporary public URL is generated automatically
+2. Select **Cloudflare** as the destination, then save. Leave the protocol on Automatic or choose QUIC (UDP) or HTTP/2 (TCP).
+3. Each Quick Tunnel gets a new public link. Copy the latest one when the stream starts.
 
 ### Tailscale Funnel
 
 1. Install [Tailscale](https://tailscale.com/download) and sign in
-2. In VRShare Settings > Tunnel Providers, click "Sign In" for Tailscale if needed
-3. Select "Tailscale" as tunnel provider in Settings (or use `--tunnel tailscale`)
-4. Your stable Tailscale Funnel URL is used automatically
+2. In **Settings → Network**, select **Tailscale**. **Sign in** opens your browser and selects Tailscale on success. **Switch account** selects a saved profile or lets you sign in to another one. Switching or signing out affects all apps on this PC immediately, even if you later cancel your VRShare settings.
+3. Save and start the stream. If [Funnel authorization](https://tailscale.com/docs/features/tailscale-funnel) is required, use **Approve Funnel** when offered, then **Retry tunnel**. A tailnet administrator may need to allow Funnel and HTTPS.
+4. Share the HTTPS link ending in `/stream.m3u8` once **Public link** appears.
 
 ## FFmpeg
 
@@ -142,9 +146,26 @@ Go HTTP server -- CORS, caching, built-in test player at /
 VRChat Video Player (ProTV, AVPro, etc.)
 ```
 
+## Test before going in-game
+
+On Windows with Go 1.25 and FFmpeg, run these from the repository root.
+
+```powershell
+# Synthetic A/V sync check with two independent HLS decoders
+go run ./cmd/streamtest
+
+# Real desktop and system audio, local only
+go run ./cmd/streamtest -desktop -duration 1m -viewers 2
+
+# Simulate slower requests and save a longer test report
+go run ./cmd/streamtest -duration 1h -viewers 3 -delay 50ms > soak.json
+```
+
+The default test uses moving video and synchronized audio pulses at 1080p60 and 8 Mbps. It leaves your settings alone. Check the exit code and each viewer's JSON results. See the [architecture review and testing guide](docs/stream-testing.md) for thresholds, native capture, sync calibration and limitations.
+
 ## Building from Source
 
-Requires Go 1.24+, Node.js 18+, and npm.
+Requires Go 1.25+, Node.js 20.19+ or 22.12+, and npm.
 
 ```powershell
 # Clone
@@ -156,6 +177,16 @@ cd vrshare
 ```
 
 This produces `vrshare.exe` with the embedded GUI frontend and Windows icon.
+
+The desktop UI uses Wails 2, Svelte 5, and TypeScript. To test the production frontend with simulated Wails events and devices, run the following from the repository root. These tests do not capture a display or start a public tunnel. See [stream testing](docs/stream-testing.md) for real encoding and playback tests.
+
+```powershell
+cd frontend
+npm ci
+npx playwright install chromium
+npm run check
+npm test
+```
 
 For CLI-only builds (no Wails/GUI):
 

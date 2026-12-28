@@ -2,9 +2,11 @@ package gui
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -16,12 +18,15 @@ import (
 
 // App is the Wails application struct with frontend bindings.
 type App struct {
-	ctx      context.Context
-	srv      *server.Server
-	dataDir  string
-	ticker   *time.Ticker
-	done     chan struct{}
-	quitting bool // set when quit is requested from tray
+	ctx         context.Context
+	srv         *server.Server
+	dataDir     string
+	statsMu     sync.Mutex
+	stopStats   func()
+	accountMu   sync.Mutex
+	loginMu     sync.Mutex
+	cancelLogin context.CancelFunc
+	quitting    bool // set when quit is requested from tray
 }
 
 // NewApp creates a new App instance and sets up debug logging.
@@ -59,6 +64,7 @@ func (a *App) Startup(ctx context.Context) {
 
 // Shutdown is called when the Wails app is closing.
 func (a *App) Shutdown(_ context.Context) {
+	a.CancelTailscaleLogin()
 	a.removeTray()
 	a.stopStatsTicker()
 	if a.srv != nil {
@@ -88,6 +94,10 @@ func (a *App) BeforeClose(_ context.Context) bool {
 
 // StartStream starts the streaming server.
 func (a *App) StartStream() error {
+	if !a.accountMu.TryLock() {
+		return fmt.Errorf("finish the Tailscale account change before starting")
+	}
+	defer a.accountMu.Unlock()
 	if err := a.srv.Start(a.ctx); err != nil {
 		return err
 	}
@@ -145,15 +155,14 @@ func (a *App) SaveConfig(cfg config.Config) error {
 		return err
 	}
 	old := a.srv.Config()
-	a.srv.SetConfig(cfg)
 	if err := server.SaveConfig(a.dataDir, cfg); err != nil {
 		return err
 	}
-	// If the tunnel provider changed while streaming, apply it by restarting
-	// just the tunnel (the rest of the pipeline keeps running). Run async so
-	// Save returns promptly; the dashboard reflects the result via state polling.
-	if old.Tunnel != cfg.Tunnel && a.srv.State().Status == "streaming" {
-		go a.srv.RestartTunnel()
+	a.srv.SetConfig(cfg)
+	// Wait for the link swap before allowing the UI to copy a share URL.
+	// Failures are exposed through TunnelError with a local fallback.
+	if (old.Tunnel != cfg.Tunnel || (cfg.Tunnel == "cloudflare" && old.CloudflareProtocol != cfg.CloudflareProtocol)) && a.srv.State().Status == "streaming" {
+		_ = a.srv.RestartTunnel()
 	}
 	return nil
 }
@@ -174,8 +183,11 @@ func (a *App) LoadPreset(name string) (config.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	a.srv.SetConfig(cfg)
-	server.SaveConfig(a.dataDir, cfg)
+	current := a.srv.Config()
+	cfg.Port, cfg.Tunnel, cfg.CloudflareProtocol = current.Port, current.Tunnel, current.CloudflareProtocol
+	if err := a.SaveConfig(cfg); err != nil {
+		return current, err
+	}
 	return cfg, nil
 }
 
@@ -205,24 +217,9 @@ func (a *App) HasFFmpeg() bool {
 	return err == nil
 }
 
-// TunnelProviderStatus describes the state of a tunnel provider.
-type TunnelProviderStatus struct {
-	Name       string `json:"name"`       // "cloudflare" or "tailscale"
-	Label      string `json:"label"`      // human-readable
-	Installed  bool   `json:"installed"`  // binary found on PATH
-	Authorized bool   `json:"authorized"` // logged in / ready to use
-	StatusText string `json:"statusText"` // e.g. "Ready", "Not installed", "Not logged in"
-}
-
 // GetTunnelProviders returns the status of all supported tunnel providers.
 func (a *App) GetTunnelProviders() []TunnelProviderStatus {
 	return checkTunnelProviders()
-}
-
-// AuthorizeTunnel initiates authorization for a tunnel provider.
-// Returns a message describing what happened (e.g. "Opening browser for login").
-func (a *App) AuthorizeTunnel(provider string) (string, error) {
-	return authorizeTunnel(provider)
 }
 
 // GetLogEntries returns recent log entries.
@@ -240,50 +237,40 @@ func (a *App) ReadSessionLog(name string) (string, error) {
 	return server.ReadSessionLog(a.dataDir, name)
 }
 
-// startStatsTicker emits stream:state events every second and monitors
-// encoding speed to auto-restart FFmpeg when it falls behind and recovers.
+// startStatsTicker emits stream:state events every second. A slowdown needs no
+// capture restart: audio and video share one clock, so the stream realigns by
+// itself once FFmpeg catches up, while a restart would interrupt every viewer.
 func (a *App) startStatsTicker() {
-	a.ticker = time.NewTicker(1 * time.Second)
-	a.done = make(chan struct{})
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
+	if a.stopStats != nil {
+		a.stopStats()
+	}
+	// A previous session must never pick up the next session's ticker or
+	// send a stale "streaming" event after StopStream returns.
+	ticker := time.NewTicker(time.Second)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	a.stopStats = func() {
+		close(stop)
+		<-done
+	}
 	go func() {
-		var slowTicks int    // consecutive ticks where speed < 0.9
-		var recoveredTicks int // consecutive ticks where speed >= 0.95 after a lag
-		var lastRestart time.Time
+		defer close(done)
+		defer ticker.Stop()
 		var lastLogSeq uint64
 
 		for {
 			select {
-			case <-a.ticker.C:
-				state := a.srv.State()
-				runtime.EventsEmit(a.ctx, "stream:state", state)
+			case <-ticker.C:
+				runtime.EventsEmit(a.ctx, "stream:state", a.srv.State())
 				// Only ship the log buffer when it actually changed, so an idle
 				// stream doesn't re-marshal and re-render the same lines every tick.
 				if seq := a.srv.LogSeq(); seq != lastLogSeq {
 					lastLogSeq = seq
 					runtime.EventsEmit(a.ctx, "stream:log", a.srv.LogEntries())
 				}
-
-				// Lag detection: restart FFmpeg when it recovers from sustained slowdown
-				if state.Status == "streaming" && state.Speed > 0 {
-					if state.Speed < 0.9 {
-						slowTicks++
-						recoveredTicks = 0
-					} else if slowTicks >= 3 && state.Speed >= 0.95 {
-						// Was slow for 3+ seconds, now recovered
-						recoveredTicks++
-						if recoveredTicks >= 2 && time.Since(lastRestart) > 30*time.Second {
-							log.Printf("Auto-restarting capture after %ds of lag (speed recovered to %.2fx)", slowTicks, state.Speed)
-							go a.srv.RestartCapture()
-							slowTicks = 0
-							recoveredTicks = 0
-							lastRestart = time.Now()
-						}
-					} else {
-						slowTicks = 0
-						recoveredTicks = 0
-					}
-				}
-			case <-a.done:
+			case <-stop:
 				return
 			}
 		}
@@ -291,16 +278,10 @@ func (a *App) startStatsTicker() {
 }
 
 func (a *App) stopStatsTicker() {
-	if a.ticker != nil {
-		a.ticker.Stop()
-	}
-	if a.done != nil {
-		select {
-		case <-a.done:
-			// already closed
-		default:
-			close(a.done)
-		}
-		a.done = nil
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
+	if a.stopStats != nil {
+		a.stopStats()
+		a.stopStats = nil
 	}
 }
