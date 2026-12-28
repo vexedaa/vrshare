@@ -29,10 +29,20 @@ const tsBaseMargin = 10 * time.Second
 // timestamps keep counting up across capture restarts. A zero tsBase leaves
 // timestamps absolute.
 func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time) []string {
-	args := []string{}
+	return buildArgs(cfg, resolvedEncoder, segmentDir, useDDAgrab, tsBase, "")
+}
 
-	// Reduce stats reporting period from FFmpeg's 500ms default to 50ms.
-	args = append(args, "-stats_period", "0.05")
+// BuildLavfiArgs uses a paced software source instead of screen capture.
+// Audio, timestamps, encoding and segmentation follow the desktop pipeline.
+func BuildLavfiArgs(cfg config.Config, encoder, dir string, base time.Time, source string) []string {
+	return buildArgs(cfg, encoder, dir, false, base, source)
+}
+
+func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time, source string) []string {
+	// Keep progress at FFmpeg's default cadence for the 1 Hz dashboard.
+	// Suppress per-segment info lines that otherwise cause disk writes and
+	// force the full log tail to be resent to the GUI on every tick.
+	args := []string{"-loglevel", "warning", "-stats"}
 
 	// Both inputs are stamped with the wall-clock time each packet arrives, and
 	// -copyts keeps those absolute so audio and video share one clock. Audio
@@ -44,11 +54,20 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	args = append(args, "-copyts")
 
 	useDD := useDDAgrab && runtime.GOOS == "windows"
+	captureFPS := cfg.FPS
 
-	if useDD {
+	if source != "" {
+		args = append(args, "-use_wallclock_as_timestamps", "1", "-f", "lavfi", "-i", source)
+	} else if useDD {
 		// ddagrab is a lavfi source filter, not an input device.
 		// Framerate and monitor index are set as filter options.
-		lavfiSrc := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d", cfg.Monitor, cfg.FPS)
+		// The grab rate is a ceiling. At high FPS the wait for desktop
+		// updates can leave capture just below the output cadence, forcing
+		// repeated frames. Allow two extra acquisitions per second.
+		if cfg.FPS >= 60 {
+			captureFPS += 2
+		}
+		lavfiSrc := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d", cfg.Monitor, captureFPS)
 		args = append(args, "-use_wallclock_as_timestamps", "1", "-f", "lavfi", "-i", lavfiSrc)
 	} else {
 		args = append(args, "-use_wallclock_as_timestamps", "1")
@@ -103,39 +122,28 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	// Video filter chain: ddagrab outputs D3D11 hardware frames.
 	// GPU encoders (nvenc/amf/qsv) accept D3D11 frames directly — no
 	// hwdownload needed. CPU encoders require hwdownload to get software frames.
-	if useDD && isGPUEncoder(resolvedEncoder) {
-		// GPU encoder: pass D3D11 hw frames directly to encoder.
-		// If scaling is requested, we must download to CPU for that.
-		if cfg.Resolution != "" {
-			scaled := strings.Replace(cfg.Resolution, "x", ":", 1)
-			args = append(args, "-vf", "hwdownload,format=bgra,scale="+scaled+",format=yuv420p")
+	if !useDD || !isGPUEncoder(resolvedEncoder) || cfg.Resolution != "" {
+		vf := ""
+		if useDD {
+			vf = "hwdownload,format=bgra,"
 		}
-	} else if useDD {
-		// CPU encoder: must download hw frames to software
-		vf := "hwdownload,format=bgra,format=yuv420p"
+		// Resize and convert in one pass, before chroma subsampling.
 		if cfg.Resolution != "" {
-			scaled := strings.Replace(cfg.Resolution, "x", ":", 1)
-			vf += ",scale=" + scaled
+			vf += "scale=" + strings.Replace(cfg.Resolution, "x", ":", 1) + ","
 		}
-		args = append(args, "-vf", vf)
-	} else if !useDD {
-		// gdigrab outputs BGRA which needs conversion to yuv420p for encoding.
-		vf := "format=yuv420p"
-		if cfg.Resolution != "" {
-			scaled := strings.Replace(cfg.Resolution, "x", ":", 1)
-			vf = "scale=" + scaled + "," + vf
-		}
-		args = append(args, "-vf", vf)
+		args = append(args, "-vf", vf+"format=yuv420p")
 	}
 
 	// Audio encoding. aresample keeps the samples on their wall-clock
-	// timestamps: a gap or burst over 100ms (lost capture, or a backlog read all
+	// timestamps: a gap or burst over 50ms (lost capture, or a backlog read all
 	// at once after a stall) is filled with silence or trimmed at once, and a
 	// smaller lasting error over 20ms is absorbed by stretching at most 0.5%,
 	// which is inaudible. Below 20ms it leaves arrival jitter alone. An optional
-	// volume filter is chained ahead of it.
+	// volume filter is chained ahead of it. Force resampling from sample zero
+	// even at equal rates. Lazy initialization on the first soft correction
+	// resets the timestamp accumulator and introduces a gap or overlap.
 	if cfg.Audio {
-		af := "aresample=async=1:min_comp=0.02:min_hard_comp=0.1:max_soft_comp=0.005"
+		af := "aresample=async=1:min_comp=0.02:min_hard_comp=0.05:max_soft_comp=0.005:flags=res"
 		if cfg.AudioGain != 0 {
 			af = fmt.Sprintf("volume=%ddB,%s", cfg.AudioGain, af)
 		}
@@ -143,6 +151,9 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	}
 
 	gop := fmt.Sprintf("%d", cfg.FPS)
+	if captureFPS != cfg.FPS {
+		args = append(args, "-r:v", gop)
+	}
 	args = append(args, "-g", gop, "-keyint_min", gop)
 
 	// Rebase the absolute timestamps to just before the session started, so
@@ -151,6 +162,13 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	if !tsBase.IsZero() {
 		base := tsBase.Add(-tsBaseMargin)
 		args = append(args, "-output_ts_offset", fmt.Sprintf("%.6f", -float64(base.UnixMicro())/1e6))
+	}
+
+	// Segment responses are cacheable for an hour. The playlist URL stays
+	// stable but sequence zero must not point to a previous session's bytes.
+	pattern := "segment_%d.ts"
+	if !tsBase.IsZero() {
+		pattern = fmt.Sprintf("segment_%d_%%d.ts", tsBase.UnixNano())
 	}
 
 	// hls_list_size of 6 gives viewers ~6 seconds to fetch a segment before it
@@ -163,7 +181,7 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 		"-hls_list_size", "6",
 		"-hls_flags", "append_list+delete_segments",
 		"-hls_delete_threshold", "3",
-		"-hls_segment_filename", filepath.Join(segmentDir, "segment_%d.ts"),
+		"-hls_segment_filename", filepath.Join(segmentDir, pattern),
 		filepath.Join(segmentDir, "stream.m3u8"),
 	)
 

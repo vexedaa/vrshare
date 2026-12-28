@@ -19,3 +19,7 @@ export function WindowSetTitle(title) {
 export function ClipboardSetText(text) {
   return window.runtime.ClipboardSetText(text);
 }
+
+export function BrowserOpenURL(url) {
+  return window.runtime.BrowserOpenURL(url);
+}

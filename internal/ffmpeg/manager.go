@@ -25,6 +25,7 @@ type Manager struct {
 	StderrWriter io.Writer    // optional: receives FFmpeg stderr output
 	LogFunc      func(string) // optional: receives log messages for session log
 	BeforeStart  func()       // optional: runs right before every FFmpeg launch, restarts included
+	OnStart      func(int)    // optional: observes the PID of each successful launch
 	restartCount int
 	cmd          *exec.Cmd
 }
@@ -128,7 +129,13 @@ func (m *Manager) Run(ctx context.Context, args []string, audioPipe *os.File) er
 		}
 
 		log.Printf("Starting FFmpeg: %s %v", m.FFmpegPath, args)
-		err := m.cmd.Run()
+		err := m.cmd.Start()
+		if err == nil {
+			if m.OnStart != nil {
+				m.OnStart(m.cmd.Process.Pid)
+			}
+			err = m.cmd.Wait()
+		}
 
 		if ctx.Err() != nil {
 			return ctx.Err()

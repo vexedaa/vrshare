@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,12 +217,12 @@ func TestServer_BlockingPlaylist_WaitsForUpdate(t *testing.T) {
 	srv := NewServer(dir)
 	srv.blockTimeout = 2 * time.Second
 
-	done := make(chan int)
+	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		req := httptest.NewRequest("GET", "/stream.m3u8?_HLS_msn=1", nil)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
-		done <- w.Code
+		done <- w
 	}()
 
 	// Simulate FFmpeg writing an updated playlist after 100ms
@@ -230,15 +231,87 @@ func TestServer_BlockingPlaylist_WaitsForUpdate(t *testing.T) {
 		"#EXT-X-MEDIA-SEQUENCE:0\n" +
 		"#EXTINF:0.5,\nsegment_0.m4s\n" +
 		"#EXTINF:0.5,\nsegment_1.m4s\n"
-	os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte(updated), 0644)
+	path := filepath.Join(dir, "stream.m3u8")
+	if err := os.WriteFile(path+".tmp", []byte(updated), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		t.Fatal(err)
+	}
 
 	select {
-	case code := <-done:
-		if code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", code)
+	case w := <-done:
+		if w.Code != http.StatusOK || w.Body.String() != updated {
+			t.Fatalf("expected updated playlist, got %d %s", w.Code, w.Body)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("blocking playlist timed out")
+	}
+}
+
+// FFmpeg publishes playlists by replacing the file. A reader holding the
+// old file open can prevent that on Windows or serve stale bytes on Unix.
+func TestPlaylistCanBeReplacedDuringResponse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stream.m3u8")
+	if err := os.WriteFile(path, []byte("#EXTM3U\nold.ts\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".tmp", []byte("#EXTM3U\nnew.ts\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(dir)
+	w := &onWrite{ResponseRecorder: httptest.NewRecorder(), check: func() {
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Errorf("blocked playlist publication: %v", err)
+		}
+	}}
+	srv.ServeHTTP(w, httptest.NewRequest("GET", "/stream.m3u8", nil))
+	if !strings.Contains(w.Body.String(), "old.ts") {
+		t.Fatal("response was not a consistent snapshot")
+	}
+}
+
+type onWrite struct {
+	*httptest.ResponseRecorder
+	check func()
+}
+
+func (w *onWrite) WriteHeader(status int) {
+	w.check()
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func TestActiveDownloadUsesJanitorName(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "segment_0.ts"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(dir)
+	w := &onWrite{ResponseRecorder: httptest.NewRecorder(), check: func() {
+		if !srv.IsSegmentActive("segment_0.ts") {
+			t.Error("janitor cannot see download")
+		}
+	}}
+	srv.ServeHTTP(w, httptest.NewRequest("GET", "/segment_0.ts", nil))
+	if w.Code != 200 || srv.IsSegmentActive("segment_0.ts") {
+		t.Fatal("request failed or leaked active segment")
+	}
+}
+
+func TestBlockingPlaylistStopsOnDisconnect(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "stream.m3u8"), []byte("#EXTM3U\nold.ts\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(dir)
+	srv.blockTimeout = time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/stream.m3u8?_HLS_msn=2", nil))
+	if time.Since(start) > 500*time.Millisecond {
+		t.Error("continued polling for a disconnected client")
 	}
 }
 

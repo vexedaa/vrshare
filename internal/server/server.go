@@ -226,9 +226,7 @@ func (s *Server) resolveEncoder() {
 }
 
 // discardStaleAudio drops audio that piled up while no FFmpeg was reading the
-// pipe (between a crash or restart and the next launch). Feeding that backlog
-// to the new process would leave audio that far behind video for the rest of
-// the session — up to the full ~2.5s buffer after a crash-loop fallback.
+// pipe (between a crash or restart and the next launch).
 func (s *Server) discardStaleAudio() {
 	if s.audio == nil {
 		return
@@ -245,8 +243,11 @@ func (s *Server) startFFmpeg() error {
 	encoder := s.encoder
 	useDDAgrab := s.useDDAgrab
 
-	s.stats = NewStatsParser(os.Stderr)
-	s.stats.LogFunc = func(line string) { s.log("FFmpeg: " + line) }
+	stats := NewStatsParser(os.Stderr)
+	stats.LogFunc = func(line string) { s.log("FFmpeg: " + line) }
+	s.mu.Lock()
+	s.stats = stats
+	s.mu.Unlock()
 
 	ffCtx, ffCancel := context.WithCancel(s.srvCtx)
 	s.ffmpegCancel = ffCancel
@@ -280,7 +281,7 @@ func (s *Server) startFFmpeg() error {
 
 			args := ffmpeg.BuildArgs(s.cfg, c.encoder, s.segDir, c.useDDAgrab, s.tsBase)
 			mgr := ffmpeg.NewManager(s.ffmpegPath, s.segDir)
-			mgr.StderrWriter = s.stats
+			mgr.StderrWriter = stats
 			mgr.LogFunc = func(msg string) { s.log("FFmpeg: " + msg) }
 			mgr.MaxRestarts = 2 // fewer retries per config before falling back
 			mgr.BeforeStart = s.discardStaleAudio
@@ -543,10 +544,11 @@ func (s *Server) State() StreamState {
 	if s.status == "streaming" {
 		state.Uptime = time.Since(s.startTime)
 	}
+	stats := s.stats
 	s.mu.Unlock()
 
-	if s.stats != nil {
-		es := s.stats.Latest()
+	if stats != nil {
+		es := stats.Latest()
 		state.FPS = es.FPS
 		state.Bitrate = es.Bitrate
 		state.DroppedFrames = es.DroppedFrames

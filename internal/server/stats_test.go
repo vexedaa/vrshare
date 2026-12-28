@@ -79,6 +79,17 @@ func TestStatsParserCarriageReturn(t *testing.T) {
 	}
 }
 
+func TestStatsIncludeDuplicatesWithoutLoggingInitialProgress(t *testing.T) {
+	p := NewStatsParser(nil)
+	p.LogFunc = func(line string) { t.Errorf("progress leaked into event log: %s", line) }
+	p.Write([]byte("frame=  11 fps=0.0 q=24.0 size=N/A time=00:00:00.00 bitrate=N/A dup=10 drop=0 speed=0x\r"))
+	p.Write([]byte("frame= 120 fps=60 q=24.0 size=N/A time=00:00:02.00 bitrate=N/A dup=11 drop=1 speed=1x\r"))
+	s := p.Latest()
+	if s.Frames != 120 || s.DuplicatedFrames != 11 || s.DroppedFrames != 1 {
+		t.Errorf("missed cadence problem: %+v", s)
+	}
+}
+
 // In the windowsgui build os.Stderr is an invalid handle, so the passthrough
 // fails on every write. If that error escapes Write, os/exec's stderr copier
 // stops and closes FFmpeg's stderr pipe after FFmpeg's very first write: no

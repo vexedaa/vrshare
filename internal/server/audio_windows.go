@@ -15,7 +15,7 @@ type audioCapturer struct {
 }
 
 func newAudioCapturer(ctx context.Context, w io.WriteCloser, device string) *audioCapturer {
-	aw := audio.NewAsyncWriter(ctx, w, 256) // ~2.5s buffer at 48kHz stereo 16-bit
+	aw := audio.NewAsyncWriter(ctx, w, audio.LiveBufferSlots)
 	c := audio.NewCapturer(aw)
 	c.SetDevice(device)
 	return &audioCapturer{c: c, aw: aw}

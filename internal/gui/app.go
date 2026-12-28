@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -16,12 +17,12 @@ import (
 
 // App is the Wails application struct with frontend bindings.
 type App struct {
-	ctx      context.Context
-	srv      *server.Server
-	dataDir  string
-	ticker   *time.Ticker
-	done     chan struct{}
-	quitting bool // set when quit is requested from tray
+	ctx       context.Context
+	srv       *server.Server
+	dataDir   string
+	statsMu   sync.Mutex
+	stopStats func()
+	quitting  bool // set when quit is requested from tray
 }
 
 // NewApp creates a new App instance and sets up debug logging.
@@ -244,14 +245,28 @@ func (a *App) ReadSessionLog(name string) (string, error) {
 // capture restart: audio and video share one clock, so the stream realigns by
 // itself once FFmpeg catches up, while a restart would interrupt every viewer.
 func (a *App) startStatsTicker() {
-	a.ticker = time.NewTicker(1 * time.Second)
-	a.done = make(chan struct{})
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
+	if a.stopStats != nil {
+		a.stopStats()
+	}
+	// A previous session must never pick up the next session's ticker or
+	// send a stale "streaming" event after StopStream returns.
+	ticker := time.NewTicker(time.Second)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	a.stopStats = func() {
+		close(stop)
+		<-done
+	}
 	go func() {
+		defer close(done)
+		defer ticker.Stop()
 		var lastLogSeq uint64
 
 		for {
 			select {
-			case <-a.ticker.C:
+			case <-ticker.C:
 				runtime.EventsEmit(a.ctx, "stream:state", a.srv.State())
 				// Only ship the log buffer when it actually changed, so an idle
 				// stream doesn't re-marshal and re-render the same lines every tick.
@@ -259,7 +274,7 @@ func (a *App) startStatsTicker() {
 					lastLogSeq = seq
 					runtime.EventsEmit(a.ctx, "stream:log", a.srv.LogEntries())
 				}
-			case <-a.done:
+			case <-stop:
 				return
 			}
 		}
@@ -267,16 +282,10 @@ func (a *App) startStatsTicker() {
 }
 
 func (a *App) stopStatsTicker() {
-	if a.ticker != nil {
-		a.ticker.Stop()
-	}
-	if a.done != nil {
-		select {
-		case <-a.done:
-			// already closed
-		default:
-			close(a.done)
-		}
-		a.done = nil
+	a.statsMu.Lock()
+	defer a.statsMu.Unlock()
+	if a.stopStats != nil {
+		a.stopStats()
+		a.stopStats = nil
 	}
 }

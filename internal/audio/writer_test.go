@@ -144,6 +144,32 @@ func (g *gatedWriter) Write(p []byte) (int, error) {
 	return g.writeCloser.Write(p)
 }
 
+func TestOverloadedWriterKeepsMostRecentAudio(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dst := &gatedWriter{open: make(chan struct{}), entered: make(chan struct{})}
+	aw := NewAsyncWriter(ctx, dst, 2)
+	aw.Write([]byte("0"))
+	select {
+	case <-dst.entered:
+	case <-time.After(time.Second):
+		t.Fatal("pipe never reached")
+	}
+	for _, v := range []byte("12345") {
+		aw.Write([]byte{v})
+	}
+	close(dst.open)
+	if aw.Dropped() != 3 {
+		t.Errorf("dropped %d chunks, want 3", aw.Dropped())
+	}
+	for deadline := time.Now().Add(time.Second); len(dst.Bytes()) < 3 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if got := string(dst.Bytes()); got != "045" {
+		t.Errorf("after a stall got %q, want in-flight chunk then freshest two chunks", got)
+	}
+}
+
 // TestAsyncWriterDiscardDropsStaleAudio verifies that audio buffered while
 // FFmpeg isn't reading can be thrown away. Without this, every FFmpeg restart
 // (crash fallback, lag auto-restart, settings change) replays up to the full

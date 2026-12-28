@@ -10,10 +10,12 @@ import (
 
 // EncodingStats holds parsed FFmpeg encoding statistics.
 type EncodingStats struct {
-	FPS           float64
-	Bitrate       int     // kbps
-	DroppedFrames int
-	Speed         float64 // encoding speed multiplier (1.0 = realtime)
+	Frames           int
+	DuplicatedFrames int
+	FPS              float64
+	Bitrate          int `json:",omitempty"` // kbps, unavailable for HLS
+	DroppedFrames    int
+	Speed            float64 // encoding speed multiplier (1.0 = realtime)
 }
 
 // StatsParser wraps an io.Writer and parses FFmpeg progress output.
@@ -55,7 +57,7 @@ func (p *StatsParser) Write(data []byte) (int, error) {
 
 		// Try classic stderr format
 		stats := parseStatsLine(line)
-		if stats.FPS > 0 || stats.Bitrate > 0 {
+		if stats.Frames > 0 || stats.FPS > 0 || stats.Bitrate > 0 {
 			p.mu.Lock()
 			p.latest = stats
 			p.mu.Unlock()
@@ -82,6 +84,10 @@ func (p *StatsParser) parseProgressLine(line string) {
 	key, val := parts[0], parts[1]
 
 	switch key {
+	case "frame":
+		p.pending.Frames, _ = strconv.Atoi(val)
+	case "dup_frames":
+		p.pending.DuplicatedFrames, _ = strconv.Atoi(val)
 	case "fps":
 		p.pending.FPS, _ = strconv.ParseFloat(val, 64)
 	case "bitrate":
@@ -113,6 +119,8 @@ func (p *StatsParser) Latest() EncodingStats {
 }
 
 var (
+	reFrame   = regexp.MustCompile(`frame=\s*(\d+)`)
+	reDup     = regexp.MustCompile(`dup=\s*(\d+)`)
 	reFPS     = regexp.MustCompile(`fps=\s*([\d.]+)`)
 	reBitrate = regexp.MustCompile(`bitrate=\s*([\d.]+)kbits/s`)
 	reSpeed   = regexp.MustCompile(`speed=\s*([\d.]+)x`)
@@ -124,6 +132,12 @@ func parseStatsLine(line string) EncodingStats {
 		return EncodingStats{}
 	}
 	var s EncodingStats
+	if m := reFrame.FindStringSubmatch(line); len(m) > 1 {
+		s.Frames, _ = strconv.Atoi(m[1])
+	}
+	if m := reDup.FindStringSubmatch(line); len(m) > 1 {
+		s.DuplicatedFrames, _ = strconv.Atoi(m[1])
+	}
 	if m := reFPS.FindStringSubmatch(line); len(m) > 1 {
 		s.FPS, _ = strconv.ParseFloat(m[1], 64)
 	}

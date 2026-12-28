@@ -70,7 +70,7 @@ func CleanOldSegments(dir string, srv *Server, minAge time.Duration) (int, error
 }
 
 func parsePlaylistSegments(path string) (map[string]bool, error) {
-	f, err := os.Open(path)
+	f, err := openMedia(path)
 	if err != nil {
 		return nil, err
 	}

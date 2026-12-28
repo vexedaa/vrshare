@@ -1,8 +1,11 @@
 package ffmpeg
 
 import (
+	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +16,6 @@ func TestBuildArgs_Defaults(t *testing.T) {
 	cfg := config.Default()
 	args := BuildArgs(cfg, "cpu", "/tmp/vrshare", false, time.Time{})
 
-	// Stats period must be present so OnFirstFrame fires quickly (~50ms)
-	assertContains(t, args, "-stats_period", "0.05")
 	assertContains(t, args, "-f", "gdigrab")
 	assertContains(t, args, "-framerate", "30")
 	assertContains(t, args, "-i", "desktop")
@@ -29,10 +30,9 @@ func TestBuildArgs_Defaults(t *testing.T) {
 	assertContains(t, args, "-vf", "format=yuv420p")
 }
 
-// TestBuildArgs_StatsPeriod verifies that -stats_period 0.05 is present in
-// every BuildArgs call so that StatsParser.OnFirstFrame fires within ~50ms of
-// the first encoded frame, keeping A/V startup offset imperceptible.
-func TestBuildArgs_StatsPeriod(t *testing.T) {
+// The GUI polls once per second. Keep stats enabled without logging every
+// HLS segment open and resending the log tail to the UI every second.
+func TestBuildArgs_QuietProgress(t *testing.T) {
 	cases := []struct {
 		name       string
 		encoder    string
@@ -46,7 +46,11 @@ func TestBuildArgs_StatsPeriod(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Default()
 			args := BuildArgs(cfg, tc.encoder, "/tmp/vrshare", tc.useDDAgrab, time.Time{})
-			assertContains(t, args, "-stats_period", "0.05")
+			assertContains(t, args, "-loglevel", "warning")
+			if idxOf(args, "-stats") < 0 {
+				t.Error("stats disabled at warning level")
+			}
+			assertNotContains(t, args, "-stats_period")
 		})
 	}
 }
@@ -118,6 +122,20 @@ func TestBuildArgs_OutputPaths(t *testing.T) {
 	}
 }
 
+func TestCachedSegmentsAreUniquePerSession(t *testing.T) {
+	dir := t.TempDir()
+	name := func(start int64) string {
+		args := BuildArgs(config.Default(), "cpu", dir, false, time.Unix(start, 0))
+		return args[idxOf(args, "-hls_segment_filename")+1]
+	}
+	if name(1234) == name(1235) {
+		t.Error("a new session would reuse segments cached for an hour")
+	}
+	if name(1234) != name(1234) {
+		t.Error("capture restart changed segment prefix")
+	}
+}
+
 func TestBuildArgs_DDAgrab_GPUEncoder(t *testing.T) {
 	cfg := config.Default()
 	args := BuildArgs(cfg, "nvenc", "/tmp/vrshare", true, time.Time{})
@@ -150,7 +168,9 @@ func TestBuildArgs_DDAgrab_CPUEncoder_WithResolution(t *testing.T) {
 	cfg := config.Default()
 	cfg.Resolution = "1280x720"
 	args := BuildArgs(cfg, "cpu", "/tmp/vrshare", true, time.Time{})
-	assertContains(t, args, "-vf", "hwdownload,format=bgra,format=yuv420p,scale=1280:720")
+	// Scale from BGRA directly. Converting to subsampled chroma before
+	// shrinking the frame discards detail and converts extra pixels.
+	assertContains(t, args, "-vf", "hwdownload,format=bgra,scale=1280:720,format=yuv420p")
 }
 
 func TestBuildArgs_DDAgrab_GPUEncoder_WithResolution(t *testing.T) {
@@ -172,9 +192,24 @@ func TestBuildArgs_DDAgrab_CustomFPS(t *testing.T) {
 	cfg := config.Default()
 	cfg.FPS = 60
 	args := BuildArgs(cfg, "nvenc", "/tmp/vrshare", true, time.Time{})
-	assertContains(t, args, "-i", "ddagrab=output_idx=0:framerate=60")
+	// Leave capture headroom but keep output cadence and one-second GOP
+	// pinned to the requested rate.
+	assertContains(t, args, "-i", "ddagrab=output_idx=0:framerate=62")
+	assertContains(t, args, "-r:v", "60")
 	assertContains(t, args, "-g", "60")
 	assertNotContains(t, args, "-framerate")
+}
+
+func TestHighFPSCapturePreservesOutputRate(t *testing.T) {
+	cfg := config.Default()
+	cfg.FPS = 120
+	args := BuildArgs(cfg, "cpu", t.TempDir(), true, time.Now())
+	assertContains(t, args, "-i", "ddagrab=output_idx=0:framerate=122")
+	assertContains(t, args, "-r:v", "120")
+	assertContains(t, args, "-g", "120")
+	if idxOf(args, "-r:v") < idxOf(args, "pipe:0") {
+		t.Fatal("rate override applied to input")
+	}
 }
 
 func TestBuildArgs_AudioEnabled(t *testing.T) {
@@ -187,7 +222,7 @@ func TestBuildArgs_AudioEnabled(t *testing.T) {
 	assertContains(t, args, "-ac", "2")
 	assertContains(t, args, "-i", "pipe:0")
 	// Volume is chained ahead of the timestamp corrector.
-	assertContains(t, args, "-af", "volume=6dB,aresample=async=1:min_comp=0.02:min_hard_comp=0.1:max_soft_comp=0.005")
+	assertContains(t, args, "-af", "volume=6dB,aresample=async=1:min_comp=0.02:min_hard_comp=0.05:max_soft_comp=0.005:flags=res")
 	assertContains(t, args, "-c:a", "aac")
 	assertContains(t, args, "-b:a", "128k")
 	assertNotContains(t, args, "dshow")
@@ -200,7 +235,7 @@ func TestBuildArgs_AudioGainZero(t *testing.T) {
 	args := BuildArgs(cfg, "cpu", "/tmp/vrshare", false, time.Time{})
 
 	// No volume filter, but the timestamp corrector is always present.
-	assertContains(t, args, "-af", "aresample=async=1:min_comp=0.02:min_hard_comp=0.1:max_soft_comp=0.005")
+	assertContains(t, args, "-af", "aresample=async=1:min_comp=0.02:min_hard_comp=0.05:max_soft_comp=0.005:flags=res")
 	assertContains(t, args, "-c:a", "aac")
 }
 
@@ -294,6 +329,44 @@ func TestBuildArgs_AudioDisabled(t *testing.T) {
 	assertNotContains(t, args, "s16le")
 	assertNotContains(t, args, "pipe:0")
 	assertNotContains(t, args, "-c:a")
+}
+
+// At 48 kHz in and out, lazy activation of the resampler can reset its
+// timestamps at the first soft correction. Exercise the actual production
+// filter with a jitter step, a burst and a longer capture interruption.
+func TestAudioCompensationKeepsContiguousSamples(t *testing.T) {
+	bin, err := FindFFmpeg()
+	if err != nil {
+		t.Skip("requires FFmpeg")
+	}
+	args := BuildArgs(config.Default(), "cpu", t.TempDir(), false, time.Now())
+	af := args[idxOf(args, "-af")+1]
+	for _, step := range []string{"0.035", "-0.035", "0.25"} {
+		t.Run(step, func(t *testing.T) {
+			filter := "asetpts=PTS+gte(T\\,0.25)*(" + step + ")/TB," + af
+			out, err := exec.CommandContext(t.Context(), bin, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1:n=4096", "-af", filter, "-c:a", "pcm_f32le", "-f", "framecrc", "-").CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			next := 0
+			for line := range strings.Lines(string(out)) {
+				if !strings.HasPrefix(line, "0,") {
+					continue
+				}
+				var dts, pts, samples int
+				if _, err := fmt.Sscanf(line, "0, %d, %d, %d,", &dts, &pts, &samples); err != nil {
+					t.Fatal(err)
+				}
+				if pts != next {
+					t.Fatalf("PCM samples jump from %d to %d (%d samples)", next, pts, pts-next)
+				}
+				next += samples
+			}
+			if next < 47000 || step == "0.25" && next < 59990 {
+				t.Fatalf("only %d samples after correction", next)
+			}
+		})
+	}
 }
 
 func TestBuildArgs_GdigrabFallback(t *testing.T) {

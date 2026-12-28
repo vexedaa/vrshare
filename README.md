@@ -46,12 +46,14 @@ That's it. Your desktop is now streaming.
 
 Double-click `vrshare.exe` (or launch it without arguments from Explorer). The app opens with:
 
-- **Dashboard** — start/stop stream, see stream URL, viewer count, and event log
-- **Settings** — configure video (encoder, monitor, resolution, FPS, bitrate), audio, network (port, tunnel), presets, and tunnel provider authorization
+- **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, encoder speed, frame rate, dropped frames, and bitrate.
+- **Presets** — save the current settings under a name or apply a saved configuration before starting.
+- **Logs** — inspect recent events and open past session logs.
+- **Settings** — adjust video, audio, network, tunnel authorization, and close behavior.
 - **System tray** — minimizes to tray when closed (configurable). Right-click for quick actions, double-click to restore.
 - **Display switcher** — numbered buttons on the dashboard to switch monitors without opening settings
 
-Settings changes while streaming automatically restart the capture without dropping the stream URL or tunnel connection.
+Video and audio changes restart capture and can briefly interrupt playback. Switching tunnel providers changes the share URL. Stop streaming before changing the local port, removing the tunnel, or enabling or disabling audio capture.
 
 ## CLI Mode
 
@@ -142,9 +144,26 @@ Go HTTP server -- CORS, caching, built-in test player at /
 VRChat Video Player (ProTV, AVPro, etc.)
 ```
 
+## Test before going in-game
+
+On Windows with Go 1.25 and FFmpeg, run these from the repository root.
+
+```powershell
+# Synthetic A/V sync check with two independent HLS decoders
+go run ./cmd/streamtest
+
+# Real desktop and system audio, local only
+go run ./cmd/streamtest -desktop -duration 1m -viewers 2
+
+# Simulate slower requests and save a longer test report
+go run ./cmd/streamtest -duration 1h -viewers 3 -delay 50ms > soak.json
+```
+
+The default test uses moving video and synchronized audio pulses at 1080p60 and 8 Mbps. It leaves your settings alone. Check the exit code and each viewer's JSON results. See the [architecture review and testing guide](docs/stream-testing.md) for thresholds, native capture, sync calibration and limitations.
+
 ## Building from Source
 
-Requires Go 1.24+, Node.js 18+, and npm.
+Requires Go 1.25+, Node.js 20.19+ or 22.12+, and npm.
 
 ```powershell
 # Clone
@@ -156,6 +175,16 @@ cd vrshare
 ```
 
 This produces `vrshare.exe` with the embedded GUI frontend and Windows icon.
+
+The desktop UI uses Wails 2, Svelte 5, and TypeScript. To test the production frontend with simulated Wails events and devices, run the following from the repository root. These tests do not capture a display or start a public tunnel. See [stream testing](docs/stream-testing.md) for real encoding and playback tests.
+
+```powershell
+cd frontend
+npm ci
+npx playwright install chromium
+npm run check
+npm test
+```
 
 For CLI-only builds (no Wails/GUI):
 

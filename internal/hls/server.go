@@ -1,8 +1,10 @@
 package hls
 
 import (
-	"bufio"
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -155,11 +157,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Clean and validate path
-	name := filepath.Clean(r.URL.Path)
-	name = strings.TrimPrefix(name, "/")
-	// On Windows filepath.Clean uses backslashes; normalise to forward slash
-	// then re-clean so we work with the OS separator for file operations.
-	name = filepath.FromSlash(name)
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		http.NotFound(w, r)
+		return
+	}
 
 	// Only serve HLS-related files
 	ext := strings.ToLower(filepath.Ext(name))
@@ -168,89 +170,77 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Prevent path traversal: the cleaned name must not contain ".."
-	// and the resolved full path must remain inside s.dir.
 	fullPath := filepath.Join(s.dir, name)
-	if !strings.HasPrefix(filepath.Clean(fullPath)+string(filepath.Separator),
-		filepath.Clean(s.dir)+string(filepath.Separator)) {
-		http.NotFound(w, r)
+	if ext == ".m3u8" {
+		msn, _ := strconv.Atoi(r.URL.Query().Get("_HLS_msn"))
+		data, err := s.playlist(r.Context(), fullPath, msn)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Header().Set("Cache-Control", "no-cache")
+		s.trackViewer(r)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 		return
 	}
 
-	// Check file exists and is a regular file
-	fi, err := os.Stat(fullPath)
-	if err != nil || fi.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-
-	// Open the file so we can serve it with http.ServeContent,
-	// which respects Range requests without overriding our headers.
-	f, err := os.Open(fullPath)
+	s.trackStart(name)
+	defer s.trackEnd(name)
+	f, err := openMedia(fullPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
 
-	// LL-HLS blocking playlist: if _HLS_msn is present, wait until the
-	// playlist contains the requested media sequence number.
-	if ext == ".m3u8" {
-		if msnStr := r.URL.Query().Get("_HLS_msn"); msnStr != "" {
-			msn, _ := strconv.Atoi(msnStr)
-			s.waitForMSN(fullPath, msn, s.blockTimeout)
-		}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
 	}
 
 	// Set content type and cache headers BEFORE calling ServeContent so they
 	// are not overwritten by Go's content-sniffing logic.
-	switch ext {
-	case ".m3u8":
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		w.Header().Set("Cache-Control", "no-cache")
-		s.trackViewer(r)
-	case ".ts":
+	w.Header().Set("Cache-Control", "max-age=3600")
+	if ext == ".ts" {
 		w.Header().Set("Content-Type", "video/mp2t")
-		w.Header().Set("Cache-Control", "max-age=3600")
-		s.trackStart(name)
-		defer s.trackEnd(name)
-	case ".m4s", ".mp4":
+	} else {
 		w.Header().Set("Content-Type", "video/mp4")
-		w.Header().Set("Cache-Control", "max-age=3600")
-		s.trackStart(name)
-		defer s.trackEnd(name)
 	}
 
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
-// waitForMSN polls the playlist file until it contains the given media
-// sequence number or the timeout expires. It checks every 50ms.
-func (s *Server) waitForMSN(playlistPath string, targetMSN int, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if s.playlistContainsMSN(playlistPath, targetMSN) {
-			return
+// Return the actual snapshot that satisfied the wait. Never hold a file
+// handle across a polling interval or a potentially slow response.
+func (s *Server) playlist(ctx context.Context, path string, msn int) ([]byte, error) {
+	deadline := time.Now().Add(s.blockTimeout)
+	for {
+		f, err := openMedia(path)
+		if err != nil {
+			return nil, err
 		}
-		time.Sleep(50 * time.Millisecond)
+		data, err := io.ReadAll(f)
+		f.Close()
+		if err != nil || msn <= 0 || playlistContainsMSN(data, msn) || !time.Now().Before(deadline) {
+			return data, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
 // playlistContainsMSN returns true if the playlist file references enough
 // segments to cover the target media sequence number. It counts segment
 // entries (lines ending in .m4s or .ts) from the EXT-X-MEDIA-SEQUENCE base.
-func (s *Server) playlistContainsMSN(path string, targetMSN int) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-
+func playlistContainsMSN(data []byte, targetMSN int) bool {
 	baseMSN := 0
 	segCount := 0
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for raw := range strings.Lines(string(data)) {
+		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") {
 			baseMSN, _ = strconv.Atoi(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
 		}
