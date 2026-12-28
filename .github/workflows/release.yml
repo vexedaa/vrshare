@@ -13,47 +13,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          lfs: true
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install go-winres
-        run: go install github.com/tc-hib/go-winres@latest
+        run: go install github.com/tc-hib/go-winres@v0.3.3
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Check frontend
+        working-directory: frontend
+        run: npm run check
 
       - name: Build frontend
         working-directory: frontend
-        run: |
-          npm install
-          npm run build
+        run: npm run build
 
-      - name: Generate Windows resource
-        run: go-winres make --in winres/winres.json --arch amd64 --out cmd/vrshare/rsrc
-
-      - name: Build
-        run: go build -tags desktop,production -ldflags "-s -w -H=windowsgui" -o vrshare.exe ./cmd/vrshare/
-        env:
-          CGO_ENABLED: '0'
-
-      - name: Create release zip
-        run: |
-          New-Item -ItemType Directory -Path release -Force
-          Copy-Item vrshare.exe release/
-          Copy-Item README.md release/
-          Copy-Item LICENSE release/
-          Copy-Item -Recurse bundle/ffmpeg release/ffmpeg
-          Compress-Archive -Path release/* -DestinationPath vrshare-windows-x64.zip
-
-      - name: Build installer
-        run: iscc installer.iss
+      - name: Build and verify Windows packages
+        shell: pwsh
+        run: ./.github/package-windows.ps1 -Tag $env:GITHUB_REF_NAME
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -61,4 +49,6 @@ jobs:
           files: |
             vrshare-windows-x64.zip
             VRShare-Setup.exe
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

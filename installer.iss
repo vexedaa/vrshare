@@ -1,6 +1,17 @@
+; The release workflow passes the tag version: iscc /DAppVer=1.2.3 installer.iss
+#ifndef AppVer
+  #define AppVer "0.0.0-dev"
+#endif
+; VersionInfoVersion must be numeric, so drop any "-rc1"-style suffix
+#define AppVerNum Pos("-", AppVer) > 0 ? Copy(AppVer, 1, Pos("-", AppVer) - 1) : AppVer
+
 [Setup]
 AppName=VRShare
-AppVersion=1.0.0
+AppVersion={#AppVer}
+VersionInfoVersion={#AppVerNum}.0
+VersionInfoProductVersion={#AppVerNum}.0
+VersionInfoTextVersion={#AppVer}
+VersionInfoProductTextVersion={#AppVer}
 AppPublisher=Vexedaa
 AppPublisherURL=https://github.com/vexedaa/vrshare
 DefaultDirName={autopf}\VRShare
@@ -18,7 +29,6 @@ WizardStyle=modern
 
 [Files]
 Source: "vrshare.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "bundle\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion recursesubdirs
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 

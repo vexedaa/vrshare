@@ -8,7 +8,9 @@ VRShare captures your desktop using GPU-accelerated screen capture, encodes with
 
 ## Download
 
-Download the latest `vrshare.exe` from [GitHub Releases](https://github.com/vexedaa/vrshare/releases). No installation needed — just download and run.
+Download **VRShare-Setup.exe** from [GitHub Releases](https://github.com/vexedaa/vrshare/releases/latest) to install or update VRShare. For portable use, extract **vrshare-windows-x64.zip** and double-click `vrshare.exe`.
+
+The Windows packages use an existing FFmpeg installation when available. On a new PC, select **Download FFmpeg** in VRShare before starting a stream. The download requires internet access. For offline setup, place your own Windows build at `ffmpeg\ffmpeg.exe` next to `vrshare.exe`.
 
 ### Requirements
 

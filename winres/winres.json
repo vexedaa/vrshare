@@ -11,7 +11,7 @@
       "0409": {
         "identity": {
           "name": "Vexedaa.VRShare",
-          "version": "1.0.0.0"
+          "version": "0.0.0.0"
         },
         "description": "VRShare - Desktop Streaming for VR",
         "minimum-os": "win10",
@@ -24,15 +24,16 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "1.0.0.0",
-          "product_version": "1.0.0.0"
+          "file_version": "0.0.0.0",
+          "product_version": "0.0.0.0"
         },
         "info": {
           "0409": {
             "CompanyName": "Vexedaa",
             "FileDescription": "VRShare - Desktop Streaming for VR",
             "ProductName": "VRShare",
-            "ProductVersion": "1.0.0",
+            "FileVersion": "0.0.0-dev",
+            "ProductVersion": "0.0.0-dev",
             "OriginalFilename": "vrshare.exe"
           }
         }
