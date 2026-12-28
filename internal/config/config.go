@@ -17,20 +17,21 @@ const (
 )
 
 type Config struct {
-	Port        int         `json:"port"`
-	Monitor     int         `json:"monitor"`
-	FPS         int         `json:"fps"`
-	Resolution  string      `json:"resolution"`
-	Bitrate     int         `json:"bitrate"`
-	Encoder     EncoderType `json:"encoder"`
-	Audio       bool        `json:"audio"`
-	AudioGain   int         `json:"audioGain"`     // dB boost, 0 = no change, default 6
+	Port       int         `json:"port"`
+	Monitor    int         `json:"monitor"`
+	FPS        int         `json:"fps"`
+	Resolution string      `json:"resolution"`
+	Bitrate    int         `json:"bitrate"`
+	Encoder    EncoderType `json:"encoder"`
+	Audio      bool        `json:"audio"`
+	AudioGain  int         `json:"audioGain"` // dB boost, 0 = no change, default 6
 	// A/V sync correction: +ve = audio lags video (audio is moved earlier); -ve = audio leads (moved later).
 	// Stored under a new key because offsets saved by v1.0.5 and earlier were
 	// calibrated against A/V timing that has since been fixed.
-	AudioOffsetMs int       `json:"avSyncOffsetMs"`
-	AudioDevice string      `json:"audioDevice"`
-	Tunnel      string      `json:"tunnel"`
+	AudioOffsetMs      int    `json:"avSyncOffsetMs"`
+	AudioDevice        string `json:"audioDevice"`
+	Tunnel             string `json:"tunnel"`
+	CloudflareProtocol string `json:"cloudflareProtocol"`
 }
 
 func Default() Config {
@@ -73,6 +74,11 @@ func (c Config) Validate() error {
 	case EncoderAuto, EncoderNVENC, EncoderQSV, EncoderAMF, EncoderCPU:
 	default:
 		return fmt.Errorf("encoder must be one of: auto, nvenc, qsv, amf, cpu; got %q", c.Encoder)
+	}
+	switch c.CloudflareProtocol {
+	case "", "quic", "http2":
+	default:
+		return fmt.Errorf("invalid Cloudflare protocol")
 	}
 	if c.Tunnel != "" && c.Tunnel != "cloudflare" && c.Tunnel != "tailscale" {
 		return fmt.Errorf("tunnel must be empty, \"cloudflare\", or \"tailscale\"")

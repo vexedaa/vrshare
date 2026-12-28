@@ -26,7 +26,9 @@
       invalid.reportValidity()
       return
     }
-    app.save($state.snapshot(cfg), { firstRunComplete:true, closeBehavior })
+    const { destination, protocol, port } = app.network
+    app.save({...$state.snapshot(cfg), tunnel:destination, cloudflareProtocol:protocol, port},
+      { firstRunComplete:true, closeBehavior }, true)
   }
 </script>
 
@@ -84,16 +86,14 @@
         <label>Sync offset (ms)<input disabled={!cfg.audio} required type="number" min="-5000" max="5000" bind:value={cfg.avSyncOffsetMs}/></label>
         <p class="wide">If audio is late, use a positive offset to play it earlier. If audio is early, use a negative offset. Start at 0 ms.</p>
       </fieldset>
-      <fieldset hidden={app.section !== 'Network'} disabled={app.busy}>
+      <fieldset class="network" hidden={app.section !== 'Network'} disabled={!!app.pending}>
         <label>Destination
-          <select bind:value={cfg.tunnel}>
-            {#each Object.entries(destinations) as [id, name]}<option value={id} disabled={app.live && !!app.config.tunnel && !id}>{name}</option>{/each}
+          <select bind:value={app.network.destination} disabled={!!app.network.action}>
+            {#each Object.entries(destinations) as [id, name]}<option value={id}>{name}</option>{/each}
           </select>
         </label>
-        <label>Local port<input type="number" required min="1" max="65535" bind:value={cfg.port} disabled={app.live}/></label>
-        <p class="wide">{cfg.tunnel ? 'A public tunnel lets anyone with the link watch your stream.' : 'Only viewers on your local network can use this link.'}
-          {app.live ? 'Stop streaming to change the port or remove an active tunnel.' : ''}</p>
-        {#if app.section === 'Network'}<div class="wide"><Providers/></div>{/if}
+        <label>Local port<input type="number" required min="1" max="65535" bind:value={app.network.port} disabled={app.live}/></label>
+        {#if app.section === 'Network'}<div class="wide"><Providers {app}/></div>{/if}
       </fieldset>
       <fieldset hidden={app.section !== 'App'} disabled={app.busy}>
         <label class="wide">When I close VRShare
@@ -108,10 +108,11 @@
     </div>
   </div>
   <footer>
-    {#if setup}<p>You can change these settings later.</p>
+    {#if app.networkDirty}<p>{app.network.destination ? 'Public sharing · Anyone with the link can watch.' : 'Local only · Same network required.'}</p>
+    {:else if setup}<p>You can change these settings later.</p>
     {:else if restart}<p>Viewers may see a brief pause.</p>{/if}
     <span class="spacer"></span>
-    {#if !setup}<button type="button" disabled={app.busy} onclick={() => app.page = 'Stream'}>Cancel</button>{/if}
+    {#if !setup}<button type="button" disabled={app.busy} onclick={() => {app.network.reset(app.config); app.page = 'Stream'}}>Cancel</button>{/if}
     <button class="primary" disabled={app.busy}>{app.pending === 'Saving' ? 'Saving…' : setup ? 'Finish setup' : restart ? 'Save & restart capture' : 'Save settings'}</button>
   </footer>
 </form>
@@ -125,6 +126,7 @@
   nav button[aria-current] { background:#72edc412; color:var(--mint) }
   fieldset { padding:1px 3px 20px; margin:0; border:0; min-width:0; max-width:820px }
   fieldset:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 22px }
+  fieldset.network:not([hidden]) { grid-template-columns:minmax(0,2fr) minmax(125px,1fr); gap:12px 16px }
   .wide { grid-column:1/-1 }
   label { display:flex; flex-direction:column; gap:7px; font-weight:700 }
   .toggle { flex-direction:row; align-items:center }

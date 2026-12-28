@@ -10,12 +10,14 @@ export interface Config {
   audioDevice: string
   avSyncOffsetMs: number
   tunnel: '' | 'cloudflare' | 'tailscale'
+  cloudflareProtocol: '' | 'quic' | 'http2'
 }
 export interface Settings { firstRunComplete: boolean; closeBehavior: 'tray' | 'quit' }
 export interface StreamState {
   status: 'idle' | 'starting' | 'streaming' | 'error'
   error: string
   tunnelError: string
+  tunnelApprovalURL: string
   streamURL: string
   uptime: number
   fps: number
@@ -32,7 +34,11 @@ export interface SystemInfo {
 export interface Preset { name: string; config: Config }
 export interface LogEntry { time: string; message: string }
 export interface SessionLog { name: string; date: string; size: number }
-export interface Provider { name: string; label: string; installed: boolean; authorized: boolean; statusText: string }
+export interface Profile { id: string; account: string; tailnet: string; selected: boolean }
+export interface Provider {
+  name: string; label: string; installed: boolean; authorized: boolean; statusText: string
+  ready: boolean; account: string; profiles: Profile[] | null
+}
 export function GetConfig(): Promise<Config>
 export function SaveConfig(config: Config): Promise<void>
 export function GetSettings(): Promise<Settings>
@@ -53,6 +59,12 @@ export function ReadSessionLog(name: string): Promise<string>
 export function HasFFmpeg(): Promise<boolean>
 export function DownloadFFmpeg(): Promise<string>
 export function GetTunnelProviders(): Promise<Provider[] | null>
-export function AuthorizeTunnel(provider: string): Promise<string>
+export function AuthorizeTunnel(provider: string): Promise<void>
+export function CancelTailscaleLogin(): Promise<void>
+export function SwitchTailscaleAccount(id: string): Promise<void>
+export function LogoutTailscale(): Promise<void>
+export function CheckShareLink(): Promise<void>
+export function DiagnosticReport(name: string): Promise<string>
+export function ExportDiagnostics(name: string): Promise<boolean>
 export function RetryTunnel(): Promise<void>
 export function ShowWindow(): Promise<void>

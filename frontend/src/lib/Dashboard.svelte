@@ -3,6 +3,7 @@
     ChevronRight, Layers, Copy, Square, RotateCw, Download } from '@lucide/svelte'
   import type { Session, Section } from './session.svelte'
   import { destinations, dimensions, encoders, signed, video } from './format'
+  import { BrowserOpenURL } from '../../wailsjs/runtime/runtime'
 
   let { app }: { app: Session } = $props()
   const cfg = $derived(app.config)
@@ -28,6 +29,9 @@
   <div class="notice" role="alert"><span>{stream.error}</span><button onclick={() => app.page = 'Logs'}>View logs</button></div>
 {:else if app.live && stream.tunnelError}
   <div class="notice" role="alert"><span>Local link only. {stream.tunnelError}</span>
+    {#if stream.tunnelApprovalURL}
+      <button onclick={() => BrowserOpenURL(stream.tunnelApprovalURL)}>Approve Funnel</button>
+    {/if}
     <button disabled={app.busy} onclick={() => app.control('Retrying')}>{app.pending === 'Retrying' ? 'Retrying…' : 'Retry tunnel'}</button>
   </div>
 {/if}
@@ -36,13 +40,14 @@
   <main class="live">
     <div class="scene">
       <h1>On air</h1>
-      <p>Display {cfg.monitor + 1}　·　{video(cfg)}</p>
+      <p><strong class={app.publicLink ? 'public' : 'local'}>{app.publicLink ? 'Public link' : 'Local only'}</strong>　·　Display {cfg.monitor + 1}　·　{video(cfg)}</p>
       <div class="link">
         <input aria-label="Stream URL" readonly value={stream.streamURL} onclick={e => e.currentTarget.select()}/>
-        <button class="primary" disabled={!stream.streamURL} onclick={() => app.copy()}>
+        <button class="primary" disabled={!stream.streamURL || app.busy} onclick={() => app.copy()}>
           {#if copied}<Check size={17}/>Copied{:else}<Copy size={17}/>Copy link{/if}
         </button>
       </div>
+      {#if app.checkedURL === stream.streamURL && app.linkCheck}<p class="result" role="status">{app.linkCheck}</p>{/if}
     </div>
     <dl>
       <div><dt>Viewers</dt><dd>{stream.viewerCount}</dd></div>
@@ -65,12 +70,15 @@
         <button onclick={() => open('Video')}><Monitor size={18}/>Display {cfg.monitor + 1}<ChevronRight size={15}/></button>
       {/if}
       {#each rows.slice(3) as row}
-        <button onclick={() => open(row.section)}><row.icon size={18}/>{row.title === 'Network' && stream.tunnelError ? 'Local network' : row.value}<ChevronRight size={15}/></button>
+        <button onclick={() => open(row.section)}><row.icon size={18}/>{row.title === 'Network' && !app.publicLink ? 'Local network' : row.value}<ChevronRight size={15}/></button>
       {/each}
     </div>
   </main>
   <footer>
     <button disabled={app.busy} onclick={() => app.control('Restarting')}><RotateCw size={17}/>{app.pending === 'Restarting' ? 'Restarting…' : 'Restart capture'}</button>
+    {#if app.publicLink}
+      <button disabled={app.busy || app.checkingLink} onclick={() => app.checkLink()}><Globe size={17}/>{app.checkingLink ? 'Checking…' : 'Check link'}</button>
+    {/if}
     <span class="spacer"></span>
     <button class="danger go" disabled={app.busy} onclick={() => app.control('Stopping')}><Square size={14} fill="currentColor"/>{app.pending === 'Stopping' ? 'Stopping…' : 'Stop stream'}</button>
   </footer>
@@ -118,7 +126,7 @@
       {#each app.presets as preset}<option value={preset.name}>{preset.name}</option>{/each}
     </select>
     <span class="spacer"></span>
-    <button class="primary go" disabled={app.busy || !app.ffmpeg || missing} onclick={() => app.control('Starting')}>
+    <button class="primary go" disabled={app.busy || !app.ffmpeg || missing || app.networkDirty} onclick={() => app.control('Starting')}>
       <Radio size={21}/>{app.pending === 'Starting' || stream.status === 'starting' ? 'Starting…' : 'Start stream'}
     </button>
   </footer>
@@ -156,6 +164,9 @@
   .scene { background:url(./repeater.svg) center/100% 100%; flex:1; min-height:184px; display:flex; flex-direction:column; justify-content:center; padding:20px var(--inset); gap:8px }
   .scene h1 { font-size:clamp(35px,8vh,58px) }
   .scene p { color:#d2deee }
+  .scene .result { font-size:13px; max-width:55%; text-shadow:0 1px 3px #000 }
+  .public { color:var(--mint) }
+  .local { color:#ffce95 }
   .link { margin-top:11px; display:flex; gap:7px; width:53% }
   .link input { flex:1; font:12px var(--mono); background:#09111ed9!important; text-overflow:ellipsis }
   .link button { min-width:105px }

@@ -47,13 +47,13 @@ That's it. Your desktop is now streaming.
 Double-click `vrshare.exe` (or launch it without arguments from Explorer). The app opens with:
 
 - **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, encoder speed, frame rate, dropped frames, and bitrate.
-- **Presets** — save the current settings under a name or apply a saved configuration before starting.
-- **Logs** — inspect recent events and open past session logs.
+- **Presets** — save and apply video and audio settings. Applying a preset preserves the destination, port and Cloudflare protocol.
+- **Logs** — inspect recent events and open past sessions. Select **Copy diagnostics** or **Export logs** for a filtered report of provider status, selected session events and recent debug events from this app launch. Reports omit URLs, account names and file paths. Raw logs can contain private information.
 - **Settings** — adjust video, audio, network, tunnel authorization, and close behavior.
 - **System tray** — minimizes to tray when closed (configurable). Right-click for quick actions, double-click to restore.
 - **Display switcher** — numbered buttons on the dashboard to switch monitors without opening settings
 
-Video and audio changes restart capture and can briefly interrupt playback. Switching tunnel providers changes the share URL. Stop streaming before changing the local port, removing the tunnel, or enabling or disabling audio capture.
+Video and audio changes restart capture and can briefly interrupt playback. Changing providers or Cloudflare protocol replaces the share link. Choosing Local network stops the public tunnel. Stop streaming before changing accounts, changing the local port or enabling or disabling audio capture.
 
 ## CLI Mode
 
@@ -97,18 +97,20 @@ The stream URL is printed to the terminal and copied to your clipboard.
 
 Tunnels give you a public HTTPS URL so viewers outside your local network can watch — no port forwarding needed.
 
+Open **Settings → Network**. Network edits survive navigation until you save or cancel. Start a stream after saving and check the label next to the display name. If it says **Local only**, remote viewers cannot use that URL. Retry a failed tunnel or change providers. **Check link** requests the public playlist from the host PC. It cannot confirm playback on a remote headset.
+
 ### Cloudflare (no account required)
 
 1. Install `cloudflared`: `choco install cloudflared` or [download here](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-2. Select "Cloudflare" as tunnel provider in Settings (or use `--tunnel cloudflare`)
-3. A temporary public URL is generated automatically
+2. Select **Cloudflare** as the destination, then save. Leave the protocol on Automatic or choose QUIC (UDP) or HTTP/2 (TCP).
+3. Each Quick Tunnel gets a new public link. Copy the latest one when the stream starts.
 
 ### Tailscale Funnel
 
 1. Install [Tailscale](https://tailscale.com/download) and sign in
-2. In VRShare Settings > Tunnel Providers, click "Sign In" for Tailscale if needed
-3. Select "Tailscale" as tunnel provider in Settings (or use `--tunnel tailscale`)
-4. Your stable Tailscale Funnel URL is used automatically
+2. In **Settings → Network**, select **Tailscale**. **Sign in** opens your browser and selects Tailscale on success. **Switch account** selects a saved profile or lets you sign in to another one. Switching or signing out affects all apps on this PC immediately, even if you later cancel your VRShare settings.
+3. Save and start the stream. If [Funnel authorization](https://tailscale.com/docs/features/tailscale-funnel) is required, use **Approve Funnel** when offered, then **Retry tunnel**. A tailnet administrator may need to allow Funnel and HTTPS.
+4. Share the HTTPS link ending in `/stream.m3u8` once **Public link** appears.
 
 ## FFmpeg
 

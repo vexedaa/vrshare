@@ -8,16 +8,17 @@ import (
 
 // StreamState represents the current state of the streaming server.
 type StreamState struct {
-	Status        string        `json:"status"` // "idle", "starting", "streaming", "error"
-	Error         string        `json:"error"`
-	TunnelError   string        `json:"tunnelError"` // non-empty when the configured tunnel failed; stream still works on the local URL
-	Uptime        time.Duration `json:"uptime"`
-	StreamURL     string        `json:"streamURL"`
-	FPS           float64       `json:"fps"`
-	Bitrate       int           `json:"bitrate"`
-	DroppedFrames int           `json:"droppedFrames"`
-	Speed         float64       `json:"speed"`
-	ViewerCount   int           `json:"viewerCount"`
+	TunnelApprovalURL string        `json:"tunnelApprovalURL"`
+	Status            string        `json:"status"` // "idle", "starting", "streaming", "error"
+	Error             string        `json:"error"`
+	TunnelError       string        `json:"tunnelError"` // non-empty when the configured tunnel failed; stream still works on the local URL
+	Uptime            time.Duration `json:"uptime"`
+	StreamURL         string        `json:"streamURL"`
+	FPS               float64       `json:"fps"`
+	Bitrate           int           `json:"bitrate"`
+	DroppedFrames     int           `json:"droppedFrames"`
+	Speed             float64       `json:"speed"`
+	ViewerCount       int           `json:"viewerCount"`
 }
 
 // AppSettings holds application-level preferences.

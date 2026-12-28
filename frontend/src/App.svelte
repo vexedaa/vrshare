@@ -32,7 +32,7 @@
       {app.live ? elapsed(app.stream.uptime) : app.stream.status === 'starting' || app.pending === 'Starting' ? 'Starting' : 'Off air'}
     </div>
     {#if app.live && app.page !== 'Stream'}
-      <button class="icon" aria-label="Copy link" title="Copy link" disabled={!app.stream.streamURL} onclick={() => app.copy()}>
+      <button class="icon" aria-label="Copy link" title={app.publicLink ? 'Copy public link' : 'Copy local-only link'} disabled={!app.stream.streamURL || app.busy} onclick={() => app.copy()}>
         {#if app.copied && app.copied === app.stream.streamURL}<Check size={17}/>{:else}<Copy size={17}/>{/if}
       </button>
       <button class="danger icon" aria-label="Stop stream" title="Stop stream" disabled={app.busy} onclick={() => app.control('Stopping')}><Square size={15} fill="currentColor"/></button>
@@ -43,6 +43,19 @@
     <span class="spacer"></span><small>First-time setup</small>
   {/if}
 </header>
+{#if app.live && app.localPrompt && app.localPrompt === app.stream.streamURL}
+  <div class="notice" role="alert">
+    <span>This link only works on your local network. Remote viewers need a public tunnel.</span>
+    <button onclick={() => { app.localPrompt = ''; app.edit('Network') }}>Network settings</button>
+    <button disabled={app.busy} onclick={() => app.copy(true)}>Copy local link</button>
+    <button class="icon" aria-label="Cancel copy" onclick={() => app.localPrompt = ''}><X size={16}/></button>
+  </div>
+{:else if app.ready && app.networkDirty && app.page !== 'Settings'}
+  <div class="notice" role="status"><span>Network changes haven’t been saved.</span>
+    <button onclick={() => app.edit('Network')}>Review changes</button>
+    <button disabled={app.busy} onclick={() => app.network.reset(app.config)}>Discard</button>
+  </div>
+{/if}
 {#if app.error}
   <div class="notice" role="alert"><span>{app.error}</span>
     {#if app.ready}

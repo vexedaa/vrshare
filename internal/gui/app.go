@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,12 +18,15 @@ import (
 
 // App is the Wails application struct with frontend bindings.
 type App struct {
-	ctx       context.Context
-	srv       *server.Server
-	dataDir   string
-	statsMu   sync.Mutex
-	stopStats func()
-	quitting  bool // set when quit is requested from tray
+	ctx         context.Context
+	srv         *server.Server
+	dataDir     string
+	statsMu     sync.Mutex
+	stopStats   func()
+	accountMu   sync.Mutex
+	loginMu     sync.Mutex
+	cancelLogin context.CancelFunc
+	quitting    bool // set when quit is requested from tray
 }
 
 // NewApp creates a new App instance and sets up debug logging.
@@ -60,6 +64,7 @@ func (a *App) Startup(ctx context.Context) {
 
 // Shutdown is called when the Wails app is closing.
 func (a *App) Shutdown(_ context.Context) {
+	a.CancelTailscaleLogin()
 	a.removeTray()
 	a.stopStatsTicker()
 	if a.srv != nil {
@@ -89,6 +94,10 @@ func (a *App) BeforeClose(_ context.Context) bool {
 
 // StartStream starts the streaming server.
 func (a *App) StartStream() error {
+	if !a.accountMu.TryLock() {
+		return fmt.Errorf("finish the Tailscale account change before starting")
+	}
+	defer a.accountMu.Unlock()
 	if err := a.srv.Start(a.ctx); err != nil {
 		return err
 	}
@@ -146,15 +155,14 @@ func (a *App) SaveConfig(cfg config.Config) error {
 		return err
 	}
 	old := a.srv.Config()
-	a.srv.SetConfig(cfg)
 	if err := server.SaveConfig(a.dataDir, cfg); err != nil {
 		return err
 	}
-	// If the tunnel provider changed while streaming, apply it by restarting
-	// just the tunnel (the rest of the pipeline keeps running). Run async so
-	// Save returns promptly; the dashboard reflects the result via state polling.
-	if old.Tunnel != cfg.Tunnel && a.srv.State().Status == "streaming" {
-		go a.srv.RestartTunnel()
+	a.srv.SetConfig(cfg)
+	// Wait for the link swap before allowing the UI to copy a share URL.
+	// Failures are exposed through TunnelError with a local fallback.
+	if (old.Tunnel != cfg.Tunnel || (cfg.Tunnel == "cloudflare" && old.CloudflareProtocol != cfg.CloudflareProtocol)) && a.srv.State().Status == "streaming" {
+		_ = a.srv.RestartTunnel()
 	}
 	return nil
 }
@@ -175,8 +183,11 @@ func (a *App) LoadPreset(name string) (config.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	a.srv.SetConfig(cfg)
-	server.SaveConfig(a.dataDir, cfg)
+	current := a.srv.Config()
+	cfg.Port, cfg.Tunnel, cfg.CloudflareProtocol = current.Port, current.Tunnel, current.CloudflareProtocol
+	if err := a.SaveConfig(cfg); err != nil {
+		return current, err
+	}
 	return cfg, nil
 }
 
@@ -206,24 +217,9 @@ func (a *App) HasFFmpeg() bool {
 	return err == nil
 }
 
-// TunnelProviderStatus describes the state of a tunnel provider.
-type TunnelProviderStatus struct {
-	Name       string `json:"name"`       // "cloudflare" or "tailscale"
-	Label      string `json:"label"`      // human-readable
-	Installed  bool   `json:"installed"`  // binary found on PATH
-	Authorized bool   `json:"authorized"` // logged in / ready to use
-	StatusText string `json:"statusText"` // e.g. "Ready", "Not installed", "Not logged in"
-}
-
 // GetTunnelProviders returns the status of all supported tunnel providers.
 func (a *App) GetTunnelProviders() []TunnelProviderStatus {
 	return checkTunnelProviders()
-}
-
-// AuthorizeTunnel initiates authorization for a tunnel provider.
-// Returns a message describing what happened (e.g. "Opening browser for login").
-func (a *App) AuthorizeTunnel(provider string) (string, error) {
-	return authorizeTunnel(provider)
 }
 
 // GetLogEntries returns recent log entries.

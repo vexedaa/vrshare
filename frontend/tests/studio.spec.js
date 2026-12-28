@@ -5,9 +5,10 @@ async function launch(page, options = {}) {
   await page.addInitScript(options => {
     const events = new Map()
     const config = { monitor:0, port:8080, fps:60, resolution:'1920x1080', encoder:'nvenc',
-      bitrate:8000, audio:true, audioGain:6, avSyncOffsetMs:0, audioDevice:'', tunnel:'' }
+      bitrate:8000, audio:true, audioGain:6, avSyncOffsetMs:0, audioDevice:'', tunnel:'', cloudflareProtocol:'' }
     const mock = window.mock = {
       config, calls:[], ffmpeg:!options.missing,
+      account: options.account || '',
       settings: { firstRunComplete: !options.setup, closeBehavior: 'tray' },
       presets:[{name:'Movie night', config}, {name:'Laptop', config:{...config, fps:30, bitrate:3000}}],
       state: {status:'idle', streamURL:'', error:'', tunnelError:'', uptime:0, fps:0,
@@ -30,7 +31,10 @@ async function launch(page, options = {}) {
       SaveSettings: settings => mock.settings = settings,
       ListPresets: () => mock.presets,
       SavePreset(name, config) { mock.presets.push({name,config}) },
-      LoadPreset(name) { return mock.config = mock.presets.find(p => p.name === name).config },
+      LoadPreset(name) {
+        const {tunnel, port, cloudflareProtocol} = mock.config
+        return mock.config = {...mock.presets.find(p => p.name === name).config, tunnel, port, cloudflareProtocol}
+      },
       DeletePreset(name) { mock.presets = mock.presets.filter(p => p.name !== name) },
       GetState: () => mock.state,
       GetLogEntries: () => null,
@@ -50,11 +54,25 @@ async function launch(page, options = {}) {
       RetryTunnel() { mock.state.tunnelError = '' },
       ListSessionLogs: () => [{name:'example.log',date:'2026-10-05',size:4500}],
       ReadSessionLog: () => 'Capture started',
-      GetTunnelProviders: () => [{name:'tailscale',label:'Tailscale',installed:true,authorized:!!mock.opened,statusText:mock.opened ? 'Ready' : 'Not logged in'}],
-      AuthorizeTunnel: () => 'https://example.test/auth',
+      DiagnosticReport: name => 'Safe report for ' + name,
+      ExportDiagnostics: () => true,
+      GetTunnelProviders: () => [
+        {name:'tailscale',installed:true,account:mock.account,authorized:!!mock.account,ready:!!mock.account && !options.needsApproval,
+         statusText:mock.account ? options.needsApproval ? 'Funnel authorization required' : 'Ready to share' : 'Signed out',
+         profiles:mock.account ? ['studio','home'].map(id => ({id,account:id+'@example.com',tailnet:id,selected:mock.account===id+'@example.com'})) : []},
+        {name:'cloudflare',installed:true,ready:true,statusText:'Ready to share'}],
+      AuthorizeTunnel: () => new Promise((resolve,reject) => {
+        mock.finish = () => {mock.account='studio@example.com'; resolve()}
+        mock.cancel = () => reject(Error('sign-in canceled'))
+        events.get('tailscale:login')('https://login.tailscale.com/example')
+      }),
+      CancelTailscaleLogin() { mock.cancel() },
+      SwitchTailscaleAccount(id) { mock.account = id+'@example.com' },
+      LogoutTailscale() { mock.account = '' },
+      CheckShareLink() {},
     }
     window.go = {gui:{App:Object.fromEntries(Object.entries(methods).map(([key,fn]) =>
-      [key,async (...args) => {mock.calls.push(key); return structuredClone(fn(...args))}]))}}
+      [key,async (...args) => {mock.calls.push(key); return structuredClone(await fn(...args))}]))}}
   }, options)
   await page.goto('/')
   await page.evaluate(() => document.fonts.ready)
@@ -77,10 +95,18 @@ test('monitor selection, live events across navigation, copy and stop', async ({
   await expect(page.getByText('01:01:35')).toBeVisible()
   await shot(page, 'Live')
   await button(page, 'Copy link').click()
+  await expect(page.getByRole('alert')).toContainText('local network')
+  expect(await page.evaluate(() => mock.copied)).toBeUndefined()
+  await button(page, 'Copy local link').click()
   expect(await page.evaluate(() => mock.copied)).toContain('stream.m3u8')
   await button(page, 'Logs').click()
   await page.getByLabel('Session').selectOption('example.log')
   await expect(page.getByText('Capture started')).toBeVisible()
+  await button(page,'Copy diagnostics').click()
+  await expect(page.getByText('Filtered diagnostics copied.')).toBeVisible()
+  expect(await page.evaluate(() => mock.copied)).toBe('Safe report for example.log')
+  await button(page,'Export logs').click()
+  await expect(page.getByText('Filtered logs saved.')).toBeVisible()
   await page.evaluate(() => mock.emit({fps:57.3, uptime:360000e9}))
   await button(page, 'Stream').click()
   await expect(page.getByText('100:00:00')).toBeVisible()
@@ -155,18 +181,94 @@ test('tunnel recovery and clipboard failure', async ({page}) => {
   await button(page, 'Retry tunnel').click()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await button(page, 'Copy link').click()
+  await button(page, 'Copy local link').click()
   await expect(page.getByRole('alert')).toContainText('Could not copy')
   await expect(button(page, 'Stop stream')).toBeEnabled()
 })
 
-test('provider sign-in refresh', async ({page}) => {
+test('sign-in survives page changes and selects Tailscale until saved', async ({page}) => {
   await launch(page)
   await button(page,'Settings').click()
   await button(page,'Network').click()
   await button(page,'Sign in').click()
   await button(page,'Open sign-in page').click()
-  await button(page,'Refresh').click()
+  await button(page,'Stream').click()
+  await page.evaluate(() => mock.finish())
+  await button(page,'Review changes').click()
   await expect(page.getByText('Signed in to Tailscale.')).toBeVisible()
+  await expect(page.getByLabel('Destination')).toHaveValue('tailscale')
+  await button(page,'Save settings').click()
+  await expect(button(page,'Start stream')).toBeEnabled()
+  expect(await page.evaluate(() => mock.config.tunnel)).toBe('tailscale')
+})
+
+test('canceled login preserves destination and enables another attempt',async ({page}) => {
+  await launch(page)
+  await button(page,'Settings').click()
+  await button(page,'Network').click()
+  await button(page,'Sign in').click()
+  await button(page,'Cancel sign-in').click()
+  await expect(button(page,'Sign in')).toBeEnabled()
+  await expect(page.getByLabel('Destination')).toHaveValue('')
+})
+
+test('account changes require confirmation, show active profile and separate Funnel permission',async ({page}) => {
+  await launch(page,{account:'studio@example.com',needsApproval:true})
+  await button(page,'Settings').click()
+  await button(page,'Network').click()
+  await expect(page.getByText('Funnel authorization required')).toBeVisible()
+  await page.getByLabel('Destination').selectOption('tailscale')
+  await shot(page,'Network')
+  await button(page,'Sign out').click()
+  await button(page,'Keep account').click()
+  expect(await page.evaluate(() => mock.calls)).not.toContain('LogoutTailscale')
+  await button(page,'Switch account').click()
+  await page.getByRole('combobox',{name:'Tailscale account',exact:true}).selectOption('home')
+  await button(page,'Confirm switch').click()
+  await expect(page.getByText('home@example.com',{exact:true})).toBeVisible()
+  await button(page,'Sign out').click()
+  await button(page,'Confirm sign out').click()
+  await expect(button(page,'Sign in')).toBeEnabled()
+  await expect(page.getByLabel('Destination')).toHaveValue('')
+})
+
+test('Cloudflare draft survives navigation and saved network survives a preset',async ({page}) => {
+  await launch(page,{account:'studio@example.com'})
+  await button(page,'Settings').click()
+  await button(page,'Network').click()
+  await page.getByLabel('Destination').selectOption('cloudflare')
+  await page.getByLabel('Connection protocol').selectOption('http2')
+  await page.getByLabel('Local port').fill('8070')
+  await shot(page,'Cloudflare')
+  await button(page,'Stream').click()
+  await expect(button(page,'Start stream')).toBeDisabled()
+  await button(page,'Review changes').click()
+  await expect(page.getByLabel('Local port')).toHaveValue('8070')
+  await expect(page.getByLabel('Connection protocol')).toHaveValue('http2')
+  await button(page,'Save settings').click()
+  await page.getByLabel('Preset',{exact:true}).selectOption('Laptop')
+  await expect(page.getByText('1080p · 30 fps')).toBeVisible()
+  expect(await page.evaluate(() => mock.config)).toMatchObject({tunnel:'cloudflare',port:8070,cloudflareProtocol:'http2'})
+})
+
+test('public link check and copy, local fallback, and live account safeguards', async ({page}) => {
+  await launch(page,{url:'https://example.ts.net/stream.m3u8',account:'studio@example.com'})
+  await button(page,'Start stream').click()
+  await button(page,'Check link').click()
+  await expect(page.getByText('Public playlist reached from this PC.')).toBeVisible()
+  await button(page,'Copy link').click()
+  await expect(button(page,'Copied')).toBeVisible()
+  await button(page,'Settings').click()
+  await button(page,'Network').click()
+  await expect(button(page,'Sign out')).toBeDisabled()
+  await expect(button(page,'Switch account')).toBeDisabled()
+  await page.evaluate(() => mock.emit({streamURL:'http://192.168.0.1/stream.m3u8',tunnelError:'Funnel authorization required',tunnelApprovalURL:'https://login.tailscale.com/example'}))
+  await button(page,'Copy link').click()
+  await expect(button(page,'Copy local link')).toBeVisible()
+  await button(page,'Cancel copy').click()
+  await button(page,'Stream').click()
+  await button(page,'Approve Funnel').click()
+  expect(await page.evaluate(() => mock.opened)).toBe('https://login.tailscale.com/example')
 })
 
 for (const [width,height] of [[700,365], [900,560], [1200,760]]) {

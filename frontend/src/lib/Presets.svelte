@@ -2,7 +2,7 @@
   import { Trash2, Plus, Check } from '@lucide/svelte'
   import { SavePreset, DeletePreset } from '../../wailsjs/go/gui/App'
   import type { Session } from './session.svelte'
-  import { destinations, video } from './format'
+  import { video } from './format'
 
   let { app }: { app: Session } = $props()
   let name = $state('')
@@ -28,7 +28,7 @@
 
 <main class="pad">
   <h1>Presets</h1>
-  <p>{app.live ? 'Stop streaming before switching presets.' : 'Save your current stream settings for next time.'}</p>
+  <p>{app.live ? 'Stop streaming before switching presets.' : 'Presets change video and audio only. Network settings stay the same.'}</p>
   <form class="row" onsubmit={create}>
     <input aria-label="Preset name" placeholder="Preset name" bind:value={name} required maxlength="60"
       pattern={'[^\\\\/:*?"<>|]+'} title="Use a valid Windows filename."/>
@@ -38,7 +38,7 @@
   {#each app.presets as preset (preset.name)}
     <div class="row preset">
       <div class="spacer truncate"><h2 class="truncate">{preset.name}</h2>
-        <p>Display {preset.config.monitor+1} · {video(preset.config)} · {preset.config.bitrate/1000} Mbps · {destinations[preset.config.tunnel]}</p>
+        <p>Display {preset.config.monitor+1} · {video(preset.config)} · {preset.config.bitrate/1000} Mbps · Audio {preset.config.audio ? 'on' : 'off'}</p>
       </div>
       {#if removing === preset.name}
         <button onclick={() => removing = ''}>Cancel</button>

@@ -27,18 +27,19 @@ const maxLogEntries = 500
 
 // Server orchestrates the streaming pipeline: FFmpeg, HLS, audio, and tunnel.
 type Server struct {
-	cfg        config.Config
-	mu         sync.Mutex
-	status     string
-	startTime  time.Time
-	streamURL  string
-	localURL   string // local-network URL; the fallback when no tunnel is up
-	errMsg     string
-	tunnelErr  string // last tunnel failure, surfaced to the UI (empty = healthy)
+	cfg               config.Config
+	mu                sync.Mutex
+	status            string
+	startTime         time.Time
+	streamURL         string
+	localURL          string // local-network URL; the fallback when no tunnel is up
+	errMsg            string
+	tunnelErr         string // last tunnel failure, surfaced to the UI (empty = healthy)
+	tunnelApprovalURL string
 
 	// Server-level context (HLS, janitor, tunnel, audio)
-	srvCancel  context.CancelFunc
-	srvCtx     context.Context
+	srvCancel context.CancelFunc
+	srvCtx    context.Context
 
 	// FFmpeg-level context (can be restarted independently)
 	ffmpegCancel context.CancelFunc
@@ -149,6 +150,7 @@ func (s *Server) Start(ctx context.Context) error {
 	ip := getOutboundIP()
 	s.mu.Lock()
 	s.localURL = fmt.Sprintf("http://%s:%d/stream.m3u8", ip, s.cfg.Port)
+	s.tunnelApprovalURL = ""
 	s.streamURL = s.localURL
 	s.tunnelErr = ""
 	s.mu.Unlock()
@@ -279,7 +281,7 @@ func (s *Server) startFFmpeg() error {
 				s.log("FFmpeg: " + c.label)
 			}
 
-			args := ffmpeg.BuildArgs(s.cfg, c.encoder, s.segDir, c.useDDAgrab, s.tsBase)
+			args := ffmpeg.BuildArgs(s.Config(), c.encoder, s.segDir, c.useDDAgrab, s.tsBase)
 			mgr := ffmpeg.NewManager(s.ffmpegPath, s.segDir)
 			mgr.StderrWriter = stats
 			mgr.LogFunc = func(msg string) { s.log("FFmpeg: " + msg) }
@@ -361,14 +363,20 @@ func (s *Server) startTunnel() {
 
 // startTunnelLocked is startTunnel's body; the caller must hold tunnelMu.
 func (s *Server) startTunnelLocked() {
-	provider := s.cfg.Tunnel
+	cfg := s.Config()
+	provider := cfg.Tunnel
 	if provider == "" {
 		return
 	}
 
 	s.log("Starting tunnel: " + provider)
-	tun, err := tunnel.Start(s.srvCtx, provider, s.cfg.Port)
+	tun, err := tunnel.Start(s.srvCtx, provider, cfg.Port, cfg.CloudflareProtocol)
 	if err != nil {
+		if approval, ok := err.(*tunnel.ApprovalRequired); ok {
+			s.mu.Lock()
+			s.tunnelApprovalURL = approval.URL
+			s.mu.Unlock()
+		}
 		s.setTunnelError(fmt.Sprintf("%s tunnel failed: %v", provider, err))
 		s.log("Tunnel error: " + err.Error())
 		return
@@ -399,24 +407,19 @@ func (s *Server) startTunnelLocked() {
 // dropping the stream. Returns an error describing the failure if the new
 // tunnel doesn't come up.
 func (s *Server) RestartTunnel() error {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
 	s.mu.Lock()
 	streaming := s.status == "streaming"
-	provider := s.cfg.Tunnel
 	s.mu.Unlock()
 	if !streaming {
 		return fmt.Errorf("not streaming")
 	}
-	if provider == "" {
-		return fmt.Errorf("no tunnel provider selected")
-	}
-
-	s.tunnelMu.Lock()
-	defer s.tunnelMu.Unlock()
-
 	// Drop the old tunnel and revert to the local URL while reconnecting.
 	s.mu.Lock()
 	old := s.tun
 	s.tun = nil
+	s.tunnelApprovalURL = ""
 	s.streamURL = s.localURL
 	s.tunnelErr = ""
 	s.mu.Unlock()
@@ -457,10 +460,13 @@ func (s *Server) monitorTunnel(tun *tunnel.Tunnel, ctx context.Context) {
 		s.mu.Lock()
 		active := s.tun == tun && s.status == "streaming"
 		provider := s.cfg.Tunnel
+		if active && ctx.Err() == nil {
+			s.streamURL = s.localURL
+			s.tunnelErr = provider + " tunnel stopped unexpectedly — click Retry to reconnect"
+		}
 		s.mu.Unlock()
 		if active && ctx.Err() == nil {
 			s.log("Tunnel process exited unexpectedly")
-			s.setTunnelError(provider + " tunnel stopped unexpectedly — click Retry to reconnect")
 		}
 	}
 }
@@ -536,10 +542,11 @@ func (s *Server) Stop() error {
 func (s *Server) State() StreamState {
 	s.mu.Lock()
 	state := StreamState{
-		Status:      s.status,
-		Error:       s.errMsg,
-		StreamURL:   s.streamURL,
-		TunnelError: s.tunnelErr,
+		TunnelApprovalURL: s.tunnelApprovalURL,
+		Status:            s.status,
+		Error:             s.errMsg,
+		StreamURL:         s.streamURL,
+		TunnelError:       s.tunnelErr,
 	}
 	if s.status == "streaming" {
 		state.Uptime = time.Since(s.startTime)
@@ -563,11 +570,15 @@ func (s *Server) State() StreamState {
 
 // Config returns the current configuration.
 func (s *Server) Config() config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.cfg
 }
 
 // SetConfig updates the configuration (only effective before next Start).
 func (s *Server) SetConfig(cfg config.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cfg = cfg
 }
 

@@ -1,5 +1,6 @@
 import * as api from '../../wailsjs/go/gui/App'
 import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime'
+import { Network } from './network.svelte'
 
 export type Page = 'Stream' | 'Presets' | 'Logs' | 'Settings'
 export type Section = 'Video' | 'Audio' | 'Network' | 'App'
@@ -16,6 +17,11 @@ export function captureChanged(a: api.Config, b: api.Config) {
 }
 
 export class Session {
+  network = new Network()
+  localPrompt = $state('')
+  linkCheck = $state('')
+  checkedURL = $state('')
+  checkingLink = $state(false)
   page = $state<Page>('Stream')
   section = $state<Section>('Video')
   ready = $state(false)
@@ -34,18 +40,22 @@ export class Session {
   monitors = $derived(this.system?.monitors ?? [])
   monitor = $derived(this.monitors.find(m => m.index === this.config?.monitor))
   live = $derived(this.stream?.status === 'streaming')
-  busy = $derived(!!this.pending || this.stream?.status === 'starting')
+  busy = $derived(!!this.pending || this.stream?.status === 'starting' || !!this.network.action)
+  networkDirty = $derived(this.network.changed(this.config))
+  publicLink = $derived(this.live && !this.stream.tunnelError && this.stream.streamURL.startsWith('https://'))
   currentPreset = $derived(this.presets.find(p => {
     const cfg = normalize(p.config)
-    return (Object.keys(cfg) as (keyof api.Config)[]).every(k => cfg[k] === this.config?.[k])
+    return !!this.config && !captureChanged(this.config, cfg)
   })?.name ?? '')
 
   connect() {
+    const unsubscribeLogin = this.network.connect()
     const unsubscribeState = EventsOn('stream:state', state => this.stream = state)
     const unsubscribeLogs = EventsOn('stream:log', entries => this.entries = entries ?? [])
     void this.load()
     return () => {
       unsubscribeState()
+      unsubscribeLogin()
       unsubscribeLogs()
       clearTimeout(this.copyTimer)
     }
@@ -59,6 +69,7 @@ export class Session {
       ])
       this.settings = settings
       this.config = normalize(config)
+      this.network.reset(this.config)
       this.ffmpeg = ffmpeg
       const scan = this.detect()
       if (!settings.firstRunComplete) {
@@ -104,7 +115,10 @@ export class Session {
   }
 
   control(action: 'Starting' | 'Stopping' | 'Restarting' | 'Retrying') {
+    if (action === 'Starting' && this.networkDirty) return this.edit('Network')
     return this.run(action, async () => {
+      this.localPrompt = ''
+      this.checkedURL = ''
       try {
         if (action === 'Starting') {
           if (this.stream.status === 'error') await api.StopStream()
@@ -128,8 +142,26 @@ export class Session {
     })
   }
 
-  async copy() {
+  async checkLink() {
+    if (!this.publicLink || this.checkingLink) return
+    this.checkingLink = true
+    this.checkedURL = this.stream.streamURL
+    this.linkCheck = ''
+    try {
+      await api.CheckShareLink()
+      this.linkCheck = 'Public playlist reached from this PC.'
+    } catch (err) { this.linkCheck = String(err) }
+    finally { this.checkingLink = false }
+  }
+
+  async copy(confirmedLocal = false) {
     const url = this.stream.streamURL
+    if (!this.live || !url || this.pending) return
+    if (!this.publicLink && (!confirmedLocal || this.localPrompt !== url)) {
+      this.localPrompt = url
+      return
+    }
+    this.localPrompt = ''
     try {
       if (!await ClipboardSetText(url)) throw Error('Could not copy the stream URL.')
       clearTimeout(this.copyTimer)
@@ -155,12 +187,20 @@ export class Session {
     })
   }
 
-  save(cfg: api.Config, settings = this.settings) {
+  save(cfg: api.Config, settings = this.settings, fromSettings = false) {
     return this.run('Saving', async () => {
       const setup = !this.settings.firstRunComplete
       const restart = this.live && captureChanged(this.config, cfg)
+      const refreshLink = this.live && (this.config.tunnel !== cfg.tunnel ||
+        (cfg.tunnel === 'cloudflare' && this.config.cloudflareProtocol !== cfg.cloudflareProtocol))
       await api.SaveConfig(cfg)
       this.config = cfg
+      if (fromSettings) this.network.reset(cfg)
+      if (refreshLink) {
+        this.checkedURL = ''
+        this.localPrompt = ''
+        await this.refresh()
+      }
       if (restart) {
         try { await api.RestartStream() }
         finally { await this.refresh() }
