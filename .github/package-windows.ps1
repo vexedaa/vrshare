@@ -1,4 +1,4 @@
-# Run with PowerShell 7 from the repository root after building the frontend.
+# Run with PowerShell 7 from the repository root after npm ci --prefix frontend.
 param([Parameter(Mandatory)][string]$Tag)
 $ErrorActionPreference = 'Stop'
 
@@ -10,6 +10,16 @@ $numeric = "$($Matches.core).0"
 if (([version]$numeric).ToString() -ne $numeric -or
     ($numeric.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
     throw "Invalid Windows version $numeric"
+}
+
+# Build the embedded HUD from the same tag as the Windows resources.
+$previousVersion = $env:VITE_VRSHARE_VERSION
+try {
+    $env:VITE_VRSHARE_VERSION = $Tag
+    npm --prefix frontend run build
+    if ($LASTEXITCODE) { throw 'Frontend build failed' }
+} finally {
+    $env:VITE_VRSHARE_VERSION = $previousVersion
 }
 
 # Set both the executable's fixed version and the strings shown by Explorer.

@@ -79,6 +79,7 @@ async function launch(page, options = {}) {
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact:true })
+const versionLabel = page => page.getByRole('banner').getByText(process.env.VITE_VRSHARE_VERSION || 'dev', {exact:true})
 async function shot(page, name) {
   if (!process.env.VRSHARE_SCREENSHOTS) return
   await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).map(a => a.finished)))
@@ -118,6 +119,7 @@ test('monitor selection, live events across navigation, copy and stop', async ({
 
 test('first run preserves settings across sections', async ({page}) => {
   await launch(page, {setup:true})
+  await expect(versionLabel(page)).toBeVisible()
   await page.getByLabel('Frame rate (fps)').fill('30')
   await button(page, 'Audio').click()
   await page.getByLabel('Sync offset (ms)').fill('100')
@@ -276,16 +278,19 @@ for (const [width,height] of [[700,365], [900,560], [1200,760]]) {
     await page.setViewportSize({width,height})
     await launch(page, {displays:1,url:'https://example.test/' + 'a'.repeat(320)})
     await expect(button(page,'Display 1')).toBeInViewport()
+    await expect(versionLabel(page)).toBeInViewport({ratio:1})
     const fits = () => page.evaluate(() => [...document.querySelectorAll('main,header,footer,body')].every(el =>
       el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1))
     await shot(page,'Single'+width)
     expect(await fits()).toBe(true)
     await button(page, 'Start stream').click()
     await expect(button(page,'Copy link')).toBeInViewport()
+    await expect(versionLabel(page)).toBeInViewport({ratio:1})
     await shot(page,'Live'+width)
     expect(await fits()).toBe(true)
     await button(page,'Settings').click()
     await expect(button(page,'Save settings')).toBeInViewport()
+    await expect(versionLabel(page)).toBeInViewport({ratio:1})
     await shot(page,'Settings'+width)
     expect(await fits()).toBe(true)
   })

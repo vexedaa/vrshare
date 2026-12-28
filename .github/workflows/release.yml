@@ -35,10 +35,6 @@ jobs:
         working-directory: frontend
         run: npm run check
 
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
       - name: Build and verify Windows packages
         shell: pwsh
         run: ./.github/package-windows.ps1 -Tag $env:GITHUB_REF_NAME
