@@ -70,6 +70,8 @@
           </select>
         </label>
         <p class="wide">Auto checks for hardware encoding each time you start a stream.</p>
+        <label class="wide toggle"><input type="checkbox" bind:checked={cfg.lowLatency}/> Shorter stream segments</label>
+        <p class="wide">At 10 fps or higher, publish about every 0.6 seconds to reduce delay. Turn this off if your player buffers more often.</p>
       </fieldset>
       <fieldset hidden={app.section !== 'Audio'} disabled={app.busy}>
         <label class="wide toggle"><input type="checkbox" disabled={app.live} bind:checked={cfg.audio}/> Capture audio {app.live ? '· Stop the stream to change this' : ''}</label>

@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestParseStatsLine(t *testing.T) {
@@ -126,4 +127,29 @@ type sliceWriter struct{ buf *[]byte }
 func (w *sliceWriter) Write(p []byte) (int, error) {
 	*w.buf = append(*w.buf, p...)
 	return len(p), nil
+}
+
+func TestRecentProgressAndStalePublication(t *testing.T) {
+	p := NewStatsParser(nil)
+	start := time.Now()
+	p.record(EncodingStats{Frames: 1}, start)
+	p.record(EncodingStats{Frames: 600, DuplicatedFrames: 30}, start.Add(11*time.Second))
+	p.record(EncodingStats{Frames: 780, DuplicatedFrames: 34, Speed: .88}, start.Add(14*time.Second))
+	p.publication(start.Add(14 * time.Second))
+	var s StreamState
+	p.populate(&s, 60, start.Add(14500*time.Millisecond))
+	if s.Speed != 1 || s.RecentDuplicates != 4 || s.SegmentAgeMS != 500 || s.Stalled {
+		t.Fatal(s)
+	}
+	s = StreamState{}
+	p.populate(&s, 60, start.Add(18*time.Second))
+	if s.Speed != 0 || !s.Stalled {
+		t.Fatal(s)
+	}
+	p.reset()
+	s = StreamState{}
+	p.populate(&s, 60, time.Now())
+	if s.Stalled || s.RecentDuplicates != 0 || s.SegmentAgeMS != -1 {
+		t.Fatal(s)
+	}
 }

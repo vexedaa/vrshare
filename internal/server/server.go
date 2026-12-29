@@ -239,13 +239,15 @@ func (s *Server) discardStaleAudio() {
 }
 
 // startFFmpeg launches the FFmpeg process with current config.
-// If FFmpeg crashes repeatedly, it falls back to safer settings
-// (CPU encoder, gdigrab) before giving up entirely.
+// Try software scaling and encoding without changing the captured display.
 func (s *Server) startFFmpeg() error {
 	encoder := s.encoder
 	useDDAgrab := s.useDDAgrab
 
 	stats := NewStatsParser(os.Stderr)
+	if s.audio != nil {
+		stats.audioStarved = s.audio.starved
+	}
 	stats.LogFunc = func(line string) { s.log("FFmpeg: " + line) }
 	s.mu.Lock()
 	s.stats = stats
@@ -258,41 +260,52 @@ func (s *Server) startFFmpeg() error {
 	go func() {
 		defer close(s.ffmpegDone)
 
-		// Try up to 3 configurations: original → cpu encoder → cpu+gdigrab
-		configs := []struct {
-			encoder    string
-			useDDAgrab bool
-			label      string
-		}{
-			{encoder, useDDAgrab, ""},
-			{"cpu", useDDAgrab, "falling back to CPU encoder"},
-			{"cpu", false, "falling back to CPU encoder + gdigrab"},
+		cfg := s.Config()
+		gpuScale := useDDAgrab && ffmpeg.ProbeGPUScale(ffCtx, s.ffmpegPath, encoder, cfg.Resolution)
+		if gpuScale {
+			s.log("GPU scaling enabled")
+		} else if cfg.Resolution != "" {
+			s.log("Using software scaling")
+		}
+		// Preserve the selected display on recovery. A GDI fallback from
+		// DDAgrab could expose other displays by capturing the whole desktop.
+		type attempt struct {
+			encoder  string
+			gpuScale bool
+			label    string
+		}
+		configs := []attempt{{encoder, gpuScale, ""}}
+		if gpuScale {
+			configs = append(configs, attempt{encoder, false, "retrying with software scaling"})
+		}
+		if encoder != "cpu" {
+			configs = append(configs, attempt{"cpu", false, "falling back to CPU encoder"})
 		}
 
 		for i, c := range configs {
 			if ffCtx.Err() != nil {
 				return
 			}
-			// Skip redundant fallbacks (e.g., already using cpu)
-			if i > 0 && c.encoder == configs[i-1].encoder && c.useDDAgrab == configs[i-1].useDDAgrab {
-				continue
-			}
 			if c.label != "" {
 				s.log("FFmpeg: " + c.label)
 			}
 
-			args := ffmpeg.BuildArgs(s.Config(), c.encoder, s.segDir, c.useDDAgrab, s.tsBase)
+			args := ffmpeg.BuildDesktopArgs(cfg, c.encoder, s.segDir, useDDAgrab, s.tsBase, c.gpuScale)
 			mgr := ffmpeg.NewManager(s.ffmpegPath, s.segDir)
 			mgr.StderrWriter = stats
 			mgr.LogFunc = func(msg string) { s.log("FFmpeg: " + msg) }
 			mgr.MaxRestarts = 2 // fewer retries per config before falling back
-			mgr.BeforeStart = s.discardStaleAudio
+			if c.gpuScale {
+				mgr.MaxRestarts = 0
+			}
+			mgr.BeforeStart = func() {
+				s.discardStaleAudio()
+				stats.reset()
+			}
+			mgr.OnPublication = stats.publication
 
 			err := mgr.Run(ffCtx, args, s.audioPipe)
 			if ffCtx.Err() != nil {
-				return
-			}
-			if err == nil {
 				return
 			}
 			s.log(fmt.Sprintf("FFmpeg: config %d failed: %v", i+1, err))
@@ -551,15 +564,11 @@ func (s *Server) State() StreamState {
 	if s.status == "streaming" {
 		state.Uptime = time.Since(s.startTime)
 	}
-	stats := s.stats
+	stats, target := s.stats, s.cfg.FPS
 	s.mu.Unlock()
 
 	if stats != nil {
-		es := stats.Latest()
-		state.FPS = es.FPS
-		state.Bitrate = es.Bitrate
-		state.DroppedFrames = es.DroppedFrames
-		state.Speed = es.Speed
+		stats.populate(&state, target, time.Now())
 	}
 	if s.hlsSrv != nil {
 		state.ViewerCount = s.hlsSrv.ViewerCount()

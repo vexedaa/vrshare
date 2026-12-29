@@ -18,6 +18,10 @@ type StreamState struct {
 	Bitrate           int           `json:"bitrate"`
 	DroppedFrames     int           `json:"droppedFrames"`
 	Speed             float64       `json:"speed"`
+	RecentDuplicates  int           `json:"recentDuplicates"`
+	SegmentAgeMS      int64         `json:"segmentAgeMs"`
+	Stalled           bool          `json:"stalled"`
+	AudioStarved      bool          `json:"audioStarved"`
 	ViewerCount       int           `json:"viewerCount"`
 }
 

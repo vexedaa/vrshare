@@ -15,7 +15,7 @@ import (
 
 // Export only known event types and numerical counters. Do not copy arbitrary
 // CLI output, which can contain login links, device names and local paths.
-var safeEvent = regexp.MustCompile(`^(?:[0-9]{4}/[0-9]{2}/[0-9]{2} )?([0-9]{2}:[0-9]{2}:[0-9]{2}) +(Stream started|Stream stopped|Restarting capture|Capture restarted|Starting tunnel: (?:tailscale|cloudflare)|Tunnel URL:|Tunnel error:|Tunnel process exited unexpectedly|Stream URL:|Audio: (?:dropped|discarded) [0-9]+ (?:stale )?chunks|Audio: pipe write error|Encoder: (?:nvenc|cpu|amf|qsv), DDAgrab: (?:true|false)|Error:|FFmpeg: .*?More than [0-9]+ frames duplicated)`)
+var safeEvent = regexp.MustCompile(`^(?:[0-9]{4}/[0-9]{2}/[0-9]{2} )?([0-9]{2}:[0-9]{2}:[0-9]{2}) +(Stream started|Stream stopped|Restarting capture|Capture restarted|Starting tunnel: (?:tailscale|cloudflare)|Tunnel URL:|Tunnel error:|Tunnel process exited unexpectedly|Stream URL:|Audio: (?:dropped|discarded) [0-9]+ (?:stale )?chunks|Audio: pipe write error|Audio: no capture packets for 150 ms, supplying silence|Audio: capture packets resumed|GPU scaling enabled|Using software scaling|FFmpeg: No new HLS segment for [0-9]+s|FFmpeg: Restarting FFmpeg|Encoder: (?:nvenc|cpu|amf|qsv), DDAgrab: (?:true|false)|Error:|FFmpeg: .*?More than [0-9]+ frames duplicated)`)
 var duplicateCount = regexp.MustCompile(`More than [0-9]+ frames duplicated$`)
 
 func diagnosticEvents(raw string) string {
@@ -26,7 +26,7 @@ func diagnosticEvents(raw string) string {
 			continue
 		}
 		event := match[2]
-		if strings.HasPrefix(event, "FFmpeg:") {
+		if duplicateCount.MatchString(event) {
 			event = duplicateCount.FindString(event)
 		}
 		if event == "Tunnel URL:" {

@@ -210,3 +210,25 @@ func TestAsyncWriterDiscardDropsStaleAudio(t *testing.T) {
 		t.Errorf("stale audio was delivered after Discard; got %q", got)
 	}
 }
+
+func TestPipeSilenceAndRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dst := &writeCloser{}
+	aw := NewAsyncWriter(ctx, dst, LiveBufferSlots)
+	for until := time.Now().Add(2 * time.Second); len(dst.Bytes()) < 1920; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("empty capture starved the pipe")
+		}
+	}
+	if !aw.Starved() || len(bytes.Trim(dst.Bytes(), "\x00")) != 0 {
+		t.Fatal("expected only silent PCM")
+	}
+	aw.Write([]byte("restored"))
+	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		if bytes.Contains(dst.Bytes(), []byte("restored")) && !aw.Starved() {
+			return
+		}
+	}
+	t.Fatal("input did not resume")
+}

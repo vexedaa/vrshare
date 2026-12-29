@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // EncodingStats holds parsed FFmpeg encoding statistics.
@@ -23,11 +24,14 @@ type EncodingStats struct {
 // If inner is nil, output is discarded after parsing.
 // Non-progress lines (errors, warnings) are forwarded to LogFunc if set.
 type StatsParser struct {
-	inner   io.Writer
-	LogFunc func(string) // called with non-progress stderr lines
-	mu      sync.Mutex
-	latest  EncodingStats
-	buf     []byte
+	inner               io.Writer
+	LogFunc             func(string) // called with non-progress stderr lines
+	mu                  sync.Mutex
+	latest              EncodingStats
+	history             []progressSample
+	published, launched time.Time
+	audioStarved        func() bool
+	buf                 []byte
 	// Accumulate key=value pairs between "progress=" lines
 	pending EncodingStats
 }
@@ -58,9 +62,7 @@ func (p *StatsParser) Write(data []byte) (int, error) {
 		// Try classic stderr format
 		stats := parseStatsLine(line)
 		if stats.Frames > 0 || stats.FPS > 0 || stats.Bitrate > 0 {
-			p.mu.Lock()
-			p.latest = stats
-			p.mu.Unlock()
+			p.record(stats, time.Now())
 		} else if p.LogFunc != nil && line != "" {
 			// Non-progress line (error, warning, info from FFmpeg)
 			p.LogFunc(line)
@@ -104,9 +106,7 @@ func (p *StatsParser) parseProgressLine(line string) {
 	case "progress":
 		// "continue" or "end" — flush accumulated stats
 		if p.pending.FPS > 0 || p.pending.Bitrate > 0 {
-			p.mu.Lock()
-			p.latest = p.pending
-			p.mu.Unlock()
+			p.record(p.pending, time.Now())
 		}
 		p.pending = EncodingStats{}
 	}
@@ -161,4 +161,71 @@ func indexOfAny(b []byte, c1, c2 byte) int {
 		}
 	}
 	return -1
+}
+
+type progressSample struct {
+	at                 time.Time
+	frames, duplicates int
+}
+
+func (p *StatsParser) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.history = nil
+	p.latest = EncodingStats{}
+	p.launched = time.Now()
+	p.published = time.Time{}
+	p.buf = nil
+	p.pending = EncodingStats{}
+}
+
+func (p *StatsParser) publication(now time.Time) {
+	p.mu.Lock()
+	p.published = now
+	p.mu.Unlock()
+}
+
+func (p *StatsParser) record(s EncodingStats, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s.Frames < p.latest.Frames {
+		p.history = nil
+	}
+	p.latest = s
+	for len(p.history) > 0 && (now.Sub(p.history[0].at) > 10*time.Second || len(p.history) >= 32) {
+		p.history = p.history[1:]
+	}
+	p.history = append(p.history, progressSample{now, s.Frames, s.DuplicatedFrames})
+}
+
+// Distinguish wall-clock progress at the host from headset playback.
+// Retries start a new counter window and a fresh publication deadline.
+func (p *StatsParser) populate(state *StreamState, target int, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.audioStarved != nil {
+		state.AudioStarved = p.audioStarved()
+	}
+	state.Bitrate = p.latest.Bitrate
+	state.DroppedFrames = p.latest.DroppedFrames
+	if !p.published.IsZero() {
+		state.SegmentAgeMS = max(0, now.Sub(p.published).Milliseconds())
+		state.Stalled = state.SegmentAgeMS >= 3000
+	} else {
+		state.SegmentAgeMS = -1
+		state.Stalled = !p.launched.IsZero() && now.Sub(p.launched) >= 5*time.Second
+	}
+	if len(p.history) < 2 || state.Stalled {
+		return
+	}
+	first, last := p.history[0], p.history[len(p.history)-1]
+	seconds := last.at.Sub(first.at).Seconds()
+	if seconds < 2 || now.Sub(last.at) > 2*time.Second {
+		return
+	}
+	state.FPS = float64(last.frames-first.frames) / seconds
+	if target > 0 {
+		state.Speed = state.FPS / float64(target)
+	}
+	state.RecentDuplicates = max(0, last.duplicates-first.duplicates)
 }

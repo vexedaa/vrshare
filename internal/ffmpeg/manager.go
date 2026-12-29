@@ -13,29 +13,36 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/vexedaa/vrshare/internal/hls"
 )
 
 const aboveNormalPriorityClass = 0x00008000 // ABOVE_NORMAL_PRIORITY_CLASS process creation flag
 
 type Manager struct {
-	FFmpegPath   string
-	SegmentDir   string
-	MaxRestarts  int
-	RestartDelay time.Duration
-	StderrWriter io.Writer    // optional: receives FFmpeg stderr output
-	LogFunc      func(string) // optional: receives log messages for session log
-	BeforeStart  func()       // optional: runs right before every FFmpeg launch, restarts included
-	OnStart      func(int)    // optional: observes the PID of each successful launch
-	restartCount int
-	cmd          *exec.Cmd
+	FFmpegPath     string
+	SegmentDir     string
+	MaxRestarts    int
+	RestartDelay   time.Duration
+	StderrWriter   io.Writer    // optional: receives FFmpeg stderr output
+	LogFunc        func(string) // optional: receives log messages for session log
+	BeforeStart    func()       // optional: runs right before every FFmpeg launch, restarts included
+	OnStart        func(int)    // optional: observes the PID of each successful launch
+	StartupTimeout time.Duration
+	StallTimeout   time.Duration
+	OnPublication  func(time.Time)
+	restartCount   int
+	cmd            *exec.Cmd
 }
 
 func NewManager(ffmpegPath, segmentDir string) *Manager {
 	return &Manager{
-		FFmpegPath:   ffmpegPath,
-		SegmentDir:   segmentDir,
-		MaxRestarts:  5,
-		RestartDelay: 2 * time.Second,
+		FFmpegPath:     ffmpegPath,
+		SegmentDir:     segmentDir,
+		MaxRestarts:    5,
+		StartupTimeout: 15 * time.Second,
+		StallTimeout:   6 * time.Second,
+		RestartDelay:   2 * time.Second,
 	}
 }
 
@@ -119,7 +126,9 @@ func (m *Manager) Run(ctx context.Context, args []string, audioPipe *os.File) er
 			m.BeforeStart()
 		}
 
-		m.cmd = exec.CommandContext(ctx, m.FFmpegPath, args...)
+		previous := hls.LatestSegment(m.SegmentDir)
+		child, cancel := context.WithCancel(ctx)
+		m.cmd = exec.CommandContext(child, m.FFmpegPath, args...)
 		// Above-normal priority: while a game loads the CPU, a normal-priority
 		// FFmpeg is starved for seconds at a time and the stream stalls.
 		m.cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: aboveNormalPriorityClass}
@@ -134,33 +143,70 @@ func (m *Manager) Run(ctx context.Context, args []string, audioPipe *os.File) er
 			if m.OnStart != nil {
 				m.OnStart(m.cmd.Process.Pid)
 			}
+			// Join the monitor before starting another child. Only this child
+			// is cancelled, so the audio pipe and public URL survive recovery.
+			watched := make(chan bool, 1)
+			go func() { watched <- m.watch(child, previous, cancel) }()
 			err = m.cmd.Wait()
+			cancel()
+			if <-watched {
+				err = fmt.Errorf("no new HLS segment")
+			}
 		}
+		cancel()
 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
-		if err != nil {
-			errDetail := strings.TrimSpace(stderrBuf.String())
-			if errDetail != "" {
-				m.logf("FFmpeg stderr: %s", errDetail)
-			}
-			log.Printf("FFmpeg exited with error: %v", err)
-			if !m.shouldRestart() {
-				return fmt.Errorf("FFmpeg crashed %d times, giving up: %w", m.restartCount, err)
-			}
-			m.recordRestart()
-			m.logf("Restarting FFmpeg (attempt %d/%d)", m.restartCount, m.MaxRestarts)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(m.RestartDelay):
-			}
-			continue
+		// A live stream has no normal EOF. Even a clean child exit with an
+		// active context needs recovery, or viewers keep the final playlist.
+		if err == nil {
+			err = fmt.Errorf("unexpected end of live input")
 		}
+		errDetail := strings.TrimSpace(stderrBuf.String())
+		if errDetail != "" {
+			m.logf("FFmpeg stderr: %s", errDetail)
+		}
+		log.Printf("FFmpeg exited with error: %v", err)
+		if !m.shouldRestart() {
+			return fmt.Errorf("FFmpeg stopped after %d retries: %w", m.restartCount, err)
+		}
+		m.recordRestart()
+		m.logf("Restarting FFmpeg (attempt %d/%d)", m.restartCount, m.MaxRestarts)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(m.RestartDelay):
+		}
+	}
+}
 
-		return nil
+func (m *Manager) watch(ctx context.Context, last string, cancel context.CancelFunc) bool {
+	if m.StallTimeout <= 0 || m.StartupTimeout <= 0 {
+		return false
+	}
+	ticker := time.NewTicker(min(200*time.Millisecond, max(time.Millisecond, m.StallTimeout/3)))
+	defer ticker.Stop()
+	since, limit := time.Now(), m.StartupTimeout
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+			name := hls.LatestSegment(m.SegmentDir)
+			now := time.Now()
+			if name != "" && name != last {
+				last, since, limit = name, now, m.StallTimeout
+				if m.OnPublication != nil {
+					m.OnPublication(now)
+				}
+			} else if now.Sub(since) >= limit && ctx.Err() == nil {
+				m.logf("No new HLS segment for %s. Stopping stalled encoder.", limit)
+				cancel()
+				return true
+			}
+		}
 	}
 }
 

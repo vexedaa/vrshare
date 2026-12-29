@@ -17,6 +17,7 @@ const (
 )
 
 type Config struct {
+	LowLatency bool        `json:"lowLatency"`
 	Port       int         `json:"port"`
 	Monitor    int         `json:"monitor"`
 	FPS        int         `json:"fps"`

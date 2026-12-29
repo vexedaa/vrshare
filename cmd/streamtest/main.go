@@ -41,6 +41,8 @@ func main() {
 	flag.IntVar(&o.bitrate, "bitrate", 8000, "target video kbps")
 	flag.DurationVar(&o.duration, "duration", 30*time.Second, "viewer run time (at least 10s)")
 	flag.IntVar(&o.viewers, "viewers", 2, "independent HLS decoders")
+	flag.Float64Var(&o.mbps, "viewer-mbps", 0, "per-viewer download cap in Mbps (0 for unlimited)")
+	flag.BoolVar(&o.lowLatency, "low-latency", false, "test shorter HLS segments")
 	flag.DurationVar(&o.delay, "delay", 0, "extra delay per HTTP request")
 	flag.IntVar(&o.offset, "offset-ms", 0, "manual audio correction, positive moves audio earlier")
 	flag.Float64Var(&o.tolerance, "max-sync-ms", 60, "maximum absolute marker skew")
@@ -64,21 +66,27 @@ func main() {
 }
 
 type report struct {
-	FFmpeg, Encoder, Source, Resolution       string
-	TargetFPS, TargetKbps, OffsetMS           int
-	DurationSeconds, DelayMS, StartupMS       float64
-	Host                                      server.EncodingStats
-	EncoderUsage                              usage
-	PeakSegments                              int
-	PeakGoHeapMiB, ServedMbps, MeanViewerMbps float64
-	Segments, HTTPFailures                    int64
-	AudioDropsAtStartup, AudioDropsDuringRun  int64
-	Viewers                                   []measurement
-	Error                                     string `json:",omitempty"`
+	FFmpeg, Encoder, Source, Resolution               string
+	TargetFPS, TargetKbps, OffsetMS                   int
+	DurationSeconds, DelayMS, StartupMS               float64
+	ViewerMbpsLimit, PeakSegmentMbit, MaxPublishGapMS float64
+	LowLatency, GPUScale                              bool
+	Host                                              server.EncodingStats
+	EncoderUsage                                      usage
+	PeakSegments                                      int
+	PeakGoHeapMiB, ServedMbps, MeanViewerMbps         float64
+	Segments, HTTPFailures                            int64
+	AudioDropsAtStartup, AudioDropsDuringRun          int64
+	Viewers                                           []measurement
+	Error                                             string `json:",omitempty"`
 }
 
 func run(parent context.Context, o options) (r report, err error) {
 	cfg := config.Default()
+	cfg.LowLatency = o.lowLatency
+	if o.mbps < 0 || math.IsInf(o.mbps, 0) || math.IsNaN(o.mbps) || (o.mbps > 0 && o.mbps < 0.01) {
+		return r, errors.New("viewer-mbps must be zero or at least 0.01")
+	}
 	cfg.FPS, cfg.Bitrate, cfg.Resolution, cfg.Monitor, cfg.AudioOffsetMs = o.fps, o.bitrate, o.size, o.monitor, o.offset
 	cfg.Encoder = config.EncoderType(o.encoder)
 	if o.desktop && o.size == "native" {
@@ -111,7 +119,7 @@ func run(parent context.Context, o options) (r report, err error) {
 	}
 	r = report{
 		FFmpeg: o.binary, Encoder: encoder, Source: "synthetic", Resolution: o.size,
-		TargetFPS: o.fps, TargetKbps: o.bitrate, OffsetMS: o.offset,
+		ViewerMbpsLimit: o.mbps, LowLatency: o.lowLatency, TargetFPS: o.fps, TargetKbps: o.bitrate, OffsetMS: o.offset,
 		DurationSeconds: o.duration.Seconds(), DelayMS: o.delay.Seconds() * 1000,
 	}
 	dir, err := os.MkdirTemp("", "vrshare-loopback-*")
@@ -123,29 +131,37 @@ func run(parent context.Context, o options) (r report, err error) {
 	defer stop()
 	srv := hls.NewServer(dir)
 	var segments, failures, bytesSent atomic.Int64
-	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if o.delay > 0 {
-			select {
-			case <-time.After(o.delay):
-			case <-ctx.Done():
-				return
-			case <-req.Context().Done():
-				return
+	var peakBytes atomic.Int64
+	servers := make([]*httptest.Server, o.viewers)
+	for i := range servers {
+		budget := make(chan time.Time, 1)
+		budget <- time.Time{}
+		servers[i] = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if o.delay > 0 {
+				select {
+				case <-time.After(o.delay):
+				case <-ctx.Done():
+					return
+				case <-req.Context().Done():
+					return
+				}
 			}
-		}
-		counter := &responseCounter{ResponseWriter: w}
-		srv.ServeHTTP(counter, req)
-		if counter.code >= 400 {
-			failures.Add(1)
-		}
-		if counter.code == 200 || counter.code == 206 {
-			bytesSent.Add(counter.bytes)
-			if strings.HasSuffix(req.URL.Path, ".ts") {
-				segments.Add(1)
+			counter := &responseCounter{ResponseWriter: &pacedWriter{ResponseWriter: w, ctx: req.Context(), mbps: o.mbps, budget: budget}}
+			srv.ServeHTTP(counter, req)
+			if counter.code >= 400 {
+				failures.Add(1)
 			}
-		}
-	}))
-	defer httpSrv.Close()
+			if counter.code == 200 || counter.code == 206 {
+				bytesSent.Add(counter.bytes)
+				if strings.HasSuffix(req.URL.Path, ".ts") {
+					segments.Add(1)
+					for prev := peakBytes.Load(); counter.bytes > prev && !peakBytes.CompareAndSwap(prev, counter.bytes); prev = peakBytes.Load() {
+					}
+				}
+			}
+		}))
+		defer servers[i].Close()
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return r, err
@@ -161,6 +177,14 @@ func run(parent context.Context, o options) (r report, err error) {
 	manager := ffmpeg.NewManager(o.binary, dir)
 	var encoderPID atomic.Int64
 	manager.OnStart = func(pid int) { encoderPID.Store(int64(pid)) }
+	var lastPublished time.Time
+	var maxGap atomic.Int64
+	manager.OnPublication = func(now time.Time) {
+		if !lastPublished.IsZero() {
+			maxGap.Store(max(maxGap.Load(), int64(now.Sub(lastPublished))))
+		}
+		lastPublished = now
+	}
 	manager.MaxRestarts = 0
 	manager.StderrWriter = stats
 	useDD := o.desktop && ffmpeg.ProbeDDAgrab(o.binary)
@@ -171,7 +195,8 @@ func run(parent context.Context, o options) (r report, err error) {
 		if useDD {
 			r.Source = "ddagrab + WASAPI"
 		}
-		args = ffmpeg.BuildArgs(cfg, encoder, dir, useDD, start)
+		r.GPUScale = useDD && ffmpeg.ProbeGPUScale(ctx, o.binary, encoder, cfg.Resolution)
+		args = ffmpeg.BuildDesktopArgs(cfg, encoder, dir, useDD, start, r.GPUScale)
 		audio.NewCapturer(aw).Start(ctx)
 	} else {
 		// Draw the flash at capture time, before FFmpeg assigns input timestamps.
@@ -212,7 +237,7 @@ func run(parent context.Context, o options) (r report, err error) {
 	r.StartupMS = time.Since(start).Seconds() * 1000
 	r.AudioDropsAtStartup = aw.Dropped()
 	initial := stats.Latest()
-	log.Printf("Published after %.0f ms. Decoding %d viewer(s) at %s/stream.m3u8", r.StartupMS, o.viewers, httpSrv.URL)
+	log.Printf("Published after %.0f ms. Decoding %d viewer(s) at %s/stream.m3u8", r.StartupMS, o.viewers, servers[0].URL)
 	viewers, cancel := context.WithTimeout(ctx, o.duration)
 	defer cancel()
 	r.Viewers = make([]measurement, o.viewers)
@@ -223,7 +248,7 @@ func run(parent context.Context, o options) (r report, err error) {
 		go func() {
 			defer group.Done()
 			m := &r.Viewers[i]
-			if e := decode(viewers, o, httpSrv.URL+"/stream.m3u8", m, &decoderPIDs[i]); e != nil {
+			if e := decode(viewers, o, servers[i].URL+"/stream.m3u8", m, &decoderPIDs[i]); e != nil {
 				m.Error = e.Error()
 			}
 		}()
@@ -258,6 +283,8 @@ func run(parent context.Context, o options) (r report, err error) {
 	r.Segments, r.HTTPFailures = segments.Load(), failures.Load()
 	r.ServedMbps = float64(bytesSent.Load()) * 8 / 1e6 / o.duration.Seconds()
 	r.MeanViewerMbps = r.ServedMbps / float64(o.viewers)
+	r.PeakSegmentMbit = float64(peakBytes.Load()) * 8 / 1e6
+	r.MaxPublishGapMS = float64(maxGap.Load()) / 1e6
 	r.Host = stats.Latest()
 	r.AudioDropsDuringRun = aw.Dropped() - r.AudioDropsAtStartup
 	if ctx.Err() != nil {
@@ -350,10 +377,15 @@ func decode(ctx context.Context, o options, url string, m *measurement, pid *ato
 	}
 	pid.Store(int64(cmd.Process.Pid))
 	scanner := bufio.NewScanner(stderr)
-	last := ""
+	last, problem := "", ""
 	for scanner.Scan() {
 		last = scanner.Text()
 		m.line(last, time.Now())
+		if strings.Contains(last, "Error") || strings.Contains(last, "failed") || strings.Contains(last, "skipping") || strings.Contains(last, "corrupt") {
+			if last != "Conversion failed!" {
+				problem = last
+			}
+		}
 	}
 	if scanner.Err() != nil {
 		cmd.Process.Kill()
@@ -362,11 +394,15 @@ func decode(ctx context.Context, o options, url string, m *measurement, pid *ato
 	if scanner.Err() != nil {
 		return scanner.Err()
 	}
-	if ctx.Err() == nil {
-		return fmt.Errorf("decoder ended early (%v): %s", err, last)
-	}
 	if !m.lastFrame.IsZero() {
 		m.MaxWaitMS = max(m.MaxWaitMS, time.Since(m.lastFrame).Seconds()*1000)
 	}
-	return m.evaluate(o)
+	result := m.evaluate(o)
+	if ctx.Err() == nil {
+		if problem != "" {
+			last = problem
+		}
+		return fmt.Errorf("decoder ended early (%v) after %.2fs of media: %s", err, m.MediaSeconds, last)
+	}
+	return result
 }

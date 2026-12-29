@@ -35,3 +35,5 @@ func (a *audioCapturer) start(ctx context.Context) {
 func (a *audioCapturer) discardStale() int {
 	return a.aw.Discard()
 }
+
+func (a *audioCapturer) starved() bool { return a.aw.Starved() }

@@ -11,7 +11,8 @@ import (
 type options struct {
 	fps, bitrate, viewers, monitor, offset int
 	duration, delay                        time.Duration
-	tolerance                              float64
+	tolerance, mbps                        float64
+	lowLatency                             bool
 	size, encoder, binary                  string
 	desktop                                bool
 }
@@ -22,15 +23,15 @@ type timeline struct {
 
 // Retain aggregates only. A soak test can decode millions of frames.
 type measurement struct {
-	DecoderUsage                                 usage
-	Size                                         string
-	Frames, AudioFrames, Regressions             int
-	FPS, MediaSeconds, StartupMS, MaxWaitMS      float64
-	MaxVideoGapMS, MaxAudioGapMS                 float64
-	AudioStartMinusVideoMS, AudioEndMinusVideoMS float64
-	Pairs                                        int
-	FirstSyncMS, LastSyncMS, MaxSyncMS           float64
-	Error                                        string `json:",omitempty"`
+	DecoderUsage                                           usage
+	Size                                                   string
+	Frames, AudioFrames, Regressions                       int
+	FPS, MediaSeconds, DeliveryRatio, StartupMS, MaxWaitMS float64
+	MaxVideoGapMS, MaxAudioGapMS                           float64
+	AudioStartMinusVideoMS, AudioEndMinusVideoMS           float64
+	Pairs                                                  int
+	FirstSyncMS, LastSyncMS, MaxSyncMS                     float64
+	Error                                                  string `json:",omitempty"`
 
 	video, audio       timeline
 	started, lastFrame time.Time
@@ -121,6 +122,9 @@ func (m *measurement) evaluate(o options) error {
 	m.AudioStartMinusVideoMS = (m.audio.first - m.video.first) * 1000
 	m.AudioEndMinusVideoMS = (m.audio.last - m.video.last) * 1000
 	m.MediaSeconds = m.video.last - m.video.first
+	if o.duration > 0 {
+		m.DeliveryRatio = m.MediaSeconds / o.duration.Seconds()
+	}
 	if m.MediaSeconds > 0 {
 		m.FPS = float64(m.Frames-1) / m.MediaSeconds
 	}

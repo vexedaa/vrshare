@@ -35,6 +35,7 @@ type AsyncWriter struct {
 	done    chan struct{}
 	werr    error
 	mu      sync.Mutex
+	starved atomic.Bool
 	dropped atomic.Int64 // chunks dropped due to full channel
 }
 
@@ -119,23 +120,56 @@ func (aw *AsyncWriter) Discard() int {
 	}
 }
 
+// Starved means no PCM arrived, including silent packets. Silence itself
+// is valid input and must never trigger capture recovery.
+func (aw *AsyncWriter) Starved() bool { return aw.starved.Load() }
+
 func (aw *AsyncWriter) drain(ctx context.Context) {
 	defer close(aw.done)
 	defer aw.w.Close()
-
+	// Keep a mapped audio input alive even when WASAPI returns no packets
+	// without reporting an error. Never replay a backlog of synthetic audio.
+	const grace = 150 * time.Millisecond
+	timer := time.NewTimer(grace)
+	var nextSilence time.Time
+	defer timer.Stop()
+	var silence [480 * 4]byte // 10 ms of stereo s16le at 48 kHz
 	for {
+		var buf []byte
 		select {
 		case <-ctx.Done():
 			return
-		case buf := <-aw.ch:
-			if _, err := aw.w.Write(buf); err != nil {
-				aw.mu.Lock()
-				aw.werr = err
-				aw.mu.Unlock()
-				log.Printf("Audio: pipe write error: %v — audio delivery stopped", err)
-				return
+		case buf = <-aw.ch:
+			if aw.starved.Swap(false) {
+				log.Print("Audio: capture packets resumed")
 			}
+		case <-timer.C:
+			if !aw.starved.Swap(true) {
+				nextSilence = time.Now()
+				log.Print("Audio: no capture packets for 150 ms, supplying silence")
+			}
+		}
+		data := buf
+		if buf == nil {
+			data = silence[:]
+		}
+		_, err := aw.w.Write(data)
+		if err != nil {
+			aw.mu.Lock()
+			aw.werr = err
+			aw.mu.Unlock()
+			log.Printf("Audio: pipe write error: %v — audio delivery stopped", err)
+			return
+		}
+		if buf != nil {
 			aw.recycle(buf)
+			timer.Reset(grace)
+		} else {
+			nextSilence = nextSilence.Add(10 * time.Millisecond)
+			if time.Until(nextSilence) < -10*time.Millisecond {
+				nextSilence = time.Now()
+			}
+			timer.Reset(time.Until(nextSilence))
 		}
 	}
 }

@@ -1,4 +1,5 @@
 export interface Config {
+  lowLatency: boolean
   port: number
   monitor: number
   resolution: string
@@ -24,6 +25,10 @@ export interface StreamState {
   bitrate: number
   droppedFrames: number
   speed: number
+  recentDuplicates: number
+  segmentAgeMs: number
+  audioStarved: boolean
+  stalled: boolean
   viewerCount: number
 }
 export interface SystemInfo {

@@ -39,8 +39,8 @@
 {#if app.live}
   <main class="live">
     <div class="scene">
-      <h1>On air</h1>
-      <p><strong class={app.publicLink ? 'public' : 'local'}>{app.publicLink ? 'Public link' : 'Local only'}</strong>　·　Display {cfg.monitor + 1}　·　{video(cfg)}</p>
+      <h1 class={{warning:stream.stalled}}>{stream.stalled ? 'Waiting for video' : 'On air'}</h1>
+      <p><strong class={app.publicLink ? 'public' : 'local'}>{app.publicLink ? 'Public link' : 'Local only'}</strong>　·　Display {cfg.monitor + 1}　·　{video(cfg)}{#if stream.audioStarved}　·　<span class="warning">Sending silence</span>{/if}</p>
       <div class="link">
         <input aria-label="Stream URL" readonly value={stream.streamURL} onclick={e => e.currentTarget.select()}/>
         <button class="primary" disabled={!stream.streamURL || app.busy} onclick={() => app.copy()}>
@@ -52,8 +52,12 @@
     <dl>
       <div><dt>Viewers</dt><dd>{stream.viewerCount}</dd></div>
       <div><dt>Frame rate</dt><dd>{stream.fps ? stream.fps.toFixed(1) : '—'} <span>fps</span></dd></div>
-      <div><dt>Speed</dt><dd>{stream.speed ? stream.speed.toFixed(2) + '×' : '—'}</dd></div>
-      <div><dt>Dropped frames</dt><dd>{stream.droppedFrames}</dd></div>
+      <div title="Recent encoded frames per second divided by the target. Viewer playback may differ."><dt>Host pace</dt><dd>{stream.speed ? stream.speed.toFixed(2) + '×' : '—'}</dd></div>
+      <div title="Frames repeated by FFmpeg in the last 10 seconds"><dt>Repeats · 10s</dt><dd>{stream.stalled ? '—' : stream.recentDuplicates}</dd></div>
+      <div title="Total dropped by the current encoder"><dt>Dropped</dt><dd>{stream.droppedFrames}</dd></div>
+      <div title="Time since the host published a segment. Viewer delay depends on the network and player."><dt>Segment age</dt>
+        <dd class={{warning:stream.stalled}}>{stream.segmentAgeMs >= 0 ? (stream.segmentAgeMs / 1000).toFixed(1) : '—'} <span>s</span></dd>
+      </div>
       <div><dt>{stream.bitrate ? 'Bitrate' : 'Target bitrate'}</dt><dd>{(stream.bitrate || cfg.bitrate) / 1000} <span>Mbps</span></dd></div>
     </dl>
     <div class="shortcuts">
@@ -166,6 +170,11 @@
   .scene p { color:#d2deee }
   .scene .result { font-size:13px; max-width:55%; text-shadow:0 1px 3px #000 }
   .public { color:var(--mint) }
+  .warning { color:#ffce95 }
+  @media(max-width:820px) {
+    dl dt,dl dd span { font-size:12px }
+    dl dd { font-size:18px }
+  }
   .local { color:#ffce95 }
   .link { margin-top:11px; display:flex; gap:7px; width:53% }
   .link input { flex:1; font:12px var(--mono); background:#09111ed9!important; text-overflow:ellipsis }

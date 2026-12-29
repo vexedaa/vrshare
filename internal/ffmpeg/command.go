@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,16 +30,20 @@ const tsBaseMargin = 10 * time.Second
 // timestamps keep counting up across capture restarts. A zero tsBase leaves
 // timestamps absolute.
 func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time) []string {
-	return buildArgs(cfg, resolvedEncoder, segmentDir, useDDAgrab, tsBase, "")
+	return BuildDesktopArgs(cfg, resolvedEncoder, segmentDir, useDDAgrab, tsBase, false)
+}
+
+func BuildDesktopArgs(cfg config.Config, encoder, dir string, dd bool, base time.Time, gpuScale bool) []string {
+	return buildArgs(cfg, encoder, dir, dd, base, "", gpuScale)
 }
 
 // BuildLavfiArgs uses a paced software source instead of screen capture.
 // Audio, timestamps, encoding and segmentation follow the desktop pipeline.
 func BuildLavfiArgs(cfg config.Config, encoder, dir string, base time.Time, source string) []string {
-	return buildArgs(cfg, encoder, dir, false, base, source)
+	return buildArgs(cfg, encoder, dir, false, base, source, false)
 }
 
-func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time, source string) []string {
+func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time, source string, gpuScale bool) []string {
 	// Keep progress at FFmpeg's default cadence for the 1 Hz dashboard.
 	// Suppress per-segment info lines that otherwise cause disk writes and
 	// force the full log tail to be resent to the GUI on every tick.
@@ -119,10 +124,16 @@ func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 
 	args = append(args, "-b:v", fmt.Sprintf("%dk", cfg.Bitrate))
 
+	// Keep high-motion bursts within a short video buffer. Audio and
+	// transport overhead still require extra network headroom.
+	args = append(args, "-maxrate:v", fmt.Sprintf("%dk", cfg.Bitrate*5/4), "-bufsize:v", fmt.Sprintf("%dk", cfg.Bitrate/2))
+
 	// Video filter chain: ddagrab outputs D3D11 hardware frames.
 	// GPU encoders (nvenc/amf/qsv) accept D3D11 frames directly — no
 	// hwdownload needed. CPU encoders require hwdownload to get software frames.
-	if !useDD || !isGPUEncoder(resolvedEncoder) || cfg.Resolution != "" {
+	if gpuScale && useDD && isGPUEncoder(resolvedEncoder) && cfg.Resolution != "" {
+		args = append(args, "-vf", scaleFilter(cfg.Resolution))
+	} else if !useDD || !isGPUEncoder(resolvedEncoder) || cfg.Resolution != "" {
 		vf := ""
 		if useDD {
 			vf = "hwdownload,format=bgra,"
@@ -154,6 +165,15 @@ func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	if captureFPS != cfg.FPS {
 		args = append(args, "-r:v", gop)
 	}
+	segment, history, extra := "1", "6", "3"
+	// Use whole GOPs. Keep the rounded HLS target duration at least 1s,
+	// and retain at least six seconds plus three seconds of retired files.
+	if cfg.LowLatency && cfg.FPS >= 10 {
+		frames := (cfg.FPS*3 + 4) / 5
+		gop = fmt.Sprint(frames)
+		segment = strconv.FormatFloat(float64(frames*1_000_000/cfg.FPS)/1e6, 'f', -1, 64)
+		history, extra = "10", "5"
+	}
 	args = append(args, "-g", gop, "-keyint_min", gop)
 
 	// Rebase the absolute timestamps to just before the session started, so
@@ -171,16 +191,14 @@ func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 		pattern = fmt.Sprintf("segment_%d_%%d.ts", tsBase.UnixNano())
 	}
 
-	// hls_list_size of 6 gives viewers ~6 seconds to fetch a segment before it
-	// rolls off the playlist. hls_delete_threshold keeps 3 extra rolled-off
-	// segments on disk as a buffer for slow clients (tunnel latency, VRChat's
-	// slow polling cadence). Together: ~9 seconds of segment availability.
+	// Preserve roughly nine seconds of availability including the retired
+	// segments, so slow clients can finish fetching a previous playlist.
 	args = append(args,
 		"-f", "hls",
-		"-hls_time", "1",
-		"-hls_list_size", "6",
+		"-hls_time", segment,
+		"-hls_list_size", history,
 		"-hls_flags", "append_list+delete_segments",
-		"-hls_delete_threshold", "3",
+		"-hls_delete_threshold", extra,
 		"-hls_segment_filename", filepath.Join(segmentDir, pattern),
 		filepath.Join(segmentDir, "stream.m3u8"),
 	)

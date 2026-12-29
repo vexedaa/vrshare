@@ -4,7 +4,7 @@ async function launch(page, options = {}) {
   page.on('pageerror', e => { throw e })
   await page.addInitScript(options => {
     const events = new Map()
-    const config = { monitor:0, port:8080, fps:60, resolution:'1920x1080', encoder:'nvenc',
+    const config = { lowLatency:false, monitor:0, port:8080, fps:60, resolution:'1920x1080', encoder:'nvenc',
       bitrate:8000, audio:true, audioGain:6, avSyncOffsetMs:0, audioDevice:'', tunnel:'', cloudflareProtocol:'' }
     const mock = window.mock = {
       config, calls:[], ffmpeg:!options.missing,
@@ -12,7 +12,7 @@ async function launch(page, options = {}) {
       settings: { firstRunComplete: !options.setup, closeBehavior: 'tray' },
       presets:[{name:'Movie night', config}, {name:'Laptop', config:{...config, fps:30, bitrate:3000}}],
       state: {status:'idle', streamURL:'', error:'', tunnelError:'', uptime:0, fps:0,
-        bitrate:0, droppedFrames:0, viewerCount:0, speed:0},
+        bitrate:0, droppedFrames:0, viewerCount:0, speed:0, recentDuplicates:0, segmentAgeMs:400, audioStarved:false, stalled:false},
       emit(data) { Object.assign(this.state, data); events.get('stream:state')(structuredClone(this.state)) },
     }
     window.runtime = {
@@ -115,6 +115,24 @@ test('monitor selection, live events across navigation, copy and stop', async ({
   expect(await page.evaluate(() => mock.calls.filter(c => c === 'DetectSystem'))).toHaveLength(1)
   await button(page, 'Stop stream').click()
   await expect(button(page, 'Start stream')).toBeEnabled()
+})
+
+test('shorter segments restart capture and a stalled publisher clears the pace', async ({page}) => {
+  await launch(page)
+  await button(page,'Start stream').click()
+  await expect(page.getByText('Host pace')).toBeVisible()
+  await expect(page.getByText('1.00×')).toBeVisible()
+  await button(page,'Settings').click()
+  await page.getByLabel('Shorter stream segments').check()
+  await button(page,'Save & restart capture').click()
+  await expect.poll(() => page.evaluate(() => mock.config.lowLatency)).toBe(true)
+  expect(await page.evaluate(() => mock.calls.filter(c => c === 'RestartStream'))).toHaveLength(1)
+  await button(page,'Stream').click()
+  await page.evaluate(() => mock.emit({stalled:true, segmentAgeMs:4100, audioStarved:true, speed:0, fps:0}))
+  await expect(page.getByText('Waiting for video')).toBeVisible()
+  await expect(page.getByText('Sending silence')).toBeVisible()
+  await expect(page.getByText('1.00×')).toHaveCount(0)
+  await expect(button(page,'Stop stream')).toBeEnabled()
 })
 
 test('first run preserves settings across sections', async ({page}) => {

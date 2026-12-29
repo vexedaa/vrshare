@@ -11,7 +11,7 @@ function normalize(cfg: api.Config) {
 
 export function captureChanged(a: api.Config, b: api.Config) {
   return a.monitor !== b.monitor || a.encoder !== b.encoder || a.resolution !== b.resolution ||
-    a.bitrate !== b.bitrate || a.fps !== b.fps || a.audio !== b.audio ||
+    a.lowLatency !== b.lowLatency || a.bitrate !== b.bitrate || a.fps !== b.fps || a.audio !== b.audio ||
     (a.audio && (a.audioDevice !== b.audioDevice || a.audioGain !== b.audioGain ||
       a.avSyncOffsetMs !== b.avSyncOffsetMs))
 }

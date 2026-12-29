@@ -35,7 +35,7 @@ video{max-width:100%;max-height:100vh}
 <script>
 var video=document.getElementById("v");
 if(Hls.isSupported()){
-  var hls=new Hls({liveSyncDurationCount:1,liveMaxLatencyDurationCount:2,lowLatencyMode:true,maxLiveSyncPlaybackRate:1.5,backBufferLength:0});
+  var hls=new Hls({liveSyncDurationCount:1,liveMaxLatencyDurationCount:2,lowLatencyMode:true,maxLiveSyncPlaybackRate:1,backBufferLength:0});
   hls.loadSource("/stream.m3u8");
   hls.attachMedia(video);
   hls.on(Hls.Events.MANIFEST_PARSED,function(){video.play()});
@@ -231,6 +231,27 @@ func (s *Server) playlist(ctx context.Context, path string, msn int) ([]byte, er
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// LatestSegment returns the last complete media entry, even when a previous
+// capture left a playlist behind. A rewritten but unchanged playlist is stale.
+func LatestSegment(dir string) string {
+	f, err := openMedia(filepath.Join(dir, "stream.m3u8"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return ""
+	}
+	last := ""
+	for line := range strings.Lines(string(data)) {
+		if name := strings.TrimSpace(line); strings.HasSuffix(name, ".ts") {
+			last = name
+		}
+	}
+	return last
 }
 
 // playlistContainsMSN returns true if the playlist file references enough

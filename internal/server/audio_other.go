@@ -21,3 +21,5 @@ func (a *audioCapturer) start(_ context.Context) {
 }
 
 func (a *audioCapturer) discardStale() int { return 0 }
+
+func (a *audioCapturer) starved() bool { return false }

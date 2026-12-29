@@ -48,12 +48,16 @@ That's it. Your desktop is now streaming.
 
 Double-click `vrshare.exe` (or launch it without arguments from Explorer). The app opens with:
 
-- **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, encoder speed, frame rate, dropped frames, and bitrate.
+- **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, frame rate, host pace, repeats, dropped frames, segment age and bitrate. Host pace compares recent encoded frames per second to your target. Segment age measures time since the host last published video. Viewer buffering adds further delay.
 - **Presets** — save and apply video and audio settings. Applying a preset preserves the destination, port and Cloudflare protocol.
 - **Logs** — inspect recent events and open past sessions. Select **Copy diagnostics** or **Export logs** for a filtered report of provider status, selected session events and recent debug events from this app launch. Reports omit URLs, account names and file paths. Raw logs can contain private information.
 - **Settings** — adjust video, audio, network, tunnel authorization, and close behavior.
 - **System tray** — minimizes to tray when closed (configurable). Right-click for quick actions, double-click to restore.
 - **Display switcher** — numbered buttons on the dashboard to switch monitors without opening settings
+
+For lower delay, try **Settings → Video → Shorter stream segments**. This publishes about every 0.6 seconds at 10 fps or higher. Keep the default one-second segments if remote players buffer or struggle with the increased request rate.
+
+If publication stops, VRShare shows **Waiting for video** after three seconds and attempts to restart capture after six. The share URL stays the same. **Sending silence** means audio packets have stopped arriving. If the source is moving and the image stays frozen while segment age stays low, compare local and remote playback and export diagnostics from Logs.
 
 Video and audio changes restart capture and can briefly interrupt playback. Changing providers or Cloudflare protocol replaces the share link. Choosing Local network stops the public tunnel. Stop streaming before changing accounts, changing the local port or enabling or disabling audio capture.
 
@@ -160,7 +164,7 @@ go run ./cmd/streamtest
 go run ./cmd/streamtest -desktop -duration 1m -viewers 2
 
 # Simulate slower requests and save a longer test report
-go run ./cmd/streamtest -duration 1h -viewers 3 -delay 50ms > soak.json
+go run ./cmd/streamtest -duration 2h -viewers 3 -bitrate 4000 -viewer-mbps 6 -delay 50ms -low-latency -max-sync-ms 50 > soak.json
 ```
 
 The default test uses moving video and synchronized audio pulses at 1080p60 and 8 Mbps. It leaves your settings alone. Check the exit code and each viewer's JSON results. See the [architecture review and testing guide](docs/stream-testing.md) for thresholds, native capture, sync calibration and limitations.

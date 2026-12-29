@@ -143,3 +143,22 @@ func testEncode(ffmpegPath, encoder string) bool {
 	}
 	return err == nil
 }
+
+func scaleFilter(size string) string {
+	return "scale_d3d11=" + strings.Replace(size, "x", ":", 1) + ":format=nv12"
+}
+
+// ProbeGPUScale verifies the actual device, texture allocation and encoder
+// interop with synthetic BGRA frames, without opening a desktop capture.
+func ProbeGPUScale(parent context.Context, path, encoder, size string) bool {
+	if runtime.GOOS != "windows" || size == "" || !isGPUEncoder(encoder) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-loglevel", "error", "-init_hw_device", "d3d11va=dev", "-filter_hw_device", "dev",
+		"-f", "lavfi", "-i", "color=size=320x240,format=bgra", "-vf", "hwupload,"+scaleFilter(size),
+		"-frames:v", "2", "-c:v", "h264_"+encoder, "-f", "null", "-")
+	hideWindow(cmd)
+	return cmd.Run() == nil
+}

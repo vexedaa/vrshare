@@ -139,3 +139,10 @@ func TestInstalledProviders(t *testing.T) {
 		t.Fatal("missing active account")
 	}
 }
+
+func TestRecoveryDiagnostics(t *testing.T) {
+	got := diagnosticEvents("11:30:00  FFmpeg: No new HLS segment for 6s. Stopping stalled encoder. private\n11:30:01  Audio: capture packets resumed private\n11:30:02  FFmpeg: Restarting FFmpeg (attempt 1/2) private")
+	if got != "11:30:00 FFmpeg: No new HLS segment for 6s\n11:30:01 Audio: capture packets resumed\n11:30:02 FFmpeg: Restarting FFmpeg\n" {
+		t.Fatal(got)
+	}
+}

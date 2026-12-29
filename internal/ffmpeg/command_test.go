@@ -420,3 +420,26 @@ func assertNotContains(t *testing.T, args []string, key string) {
 		}
 	}
 }
+
+func TestPeakControlAndShortSegments(t *testing.T) {
+	c := config.Default()
+	c.FPS = 60
+	c.LowLatency = true
+	args := BuildArgs(c, "nvenc", "out", true, time.Time{})
+	assertContains(t, args, "-maxrate:v", "5000k")
+	assertContains(t, args, "-bufsize:v", "2000k")
+	assertContains(t, args, "-g", "36")
+	assertContains(t, args, "-hls_time", "0.6")
+	assertContains(t, args, "-hls_list_size", "10")
+	assertContains(t, args, "-hls_delete_threshold", "5")
+	c.FPS = 1
+	args = BuildArgs(c, "cpu", "out", false, time.Time{})
+	assertContains(t, args, "-hls_time", "1")
+}
+
+func TestGPUScaleOnlyWhenRequested(t *testing.T) {
+	c := config.Default()
+	c.Resolution = "1920x1080"
+	args := BuildDesktopArgs(c, "nvenc", "out", true, time.Time{}, true)
+	assertContains(t, args, "-vf", "scale_d3d11=1920:1080:format=nv12")
+}
