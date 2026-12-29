@@ -2,7 +2,7 @@
 
 VRShare streams your screen and system audio to VRChat. Paste the link into an in-world video player that supports HLS. Only the person sharing needs VRShare.
 
-**[Download for Windows x64](https://github.com/vexedaa/vrshare/releases/latest/download/VRShare-Setup.exe)** · [Portable ZIP](https://github.com/vexedaa/vrshare/releases/latest/download/vrshare-windows-x64.zip) · [Release notes](https://github.com/vexedaa/vrshare/releases/latest)
+**[Download for Windows x64](https://github.com/vexedaa/vrshare/releases/latest/download/VRShare-Setup.exe)** · [Portable ZIP](https://github.com/vexedaa/vrshare/releases/latest/download/vrshare-windows-x64.zip) · [Release notes](https://github.com/vexedaa/vrshare/releases/latest) · **[Support VRShare on Ko-fi](https://ko-fi.com/vexedaa)**
 
 ## Start a stream
 
