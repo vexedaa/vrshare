@@ -42,11 +42,11 @@ That's it. Your desktop is now streaming.
 - **Tunnel support** — Cloudflare or Tailscale for public HTTPS URLs without port forwarding
 - **Quick display switching** — switch monitors with one click while streaming
 - **Presets** — save and load named configurations
-- **CLI mode** — pass command-line flags for headless/scripted use
+- **CLI mode** — use `--headless` to start streaming from a script
 
 ## GUI Mode
 
-Double-click `vrshare.exe` (or launch it without arguments from Explorer). The app opens with:
+Run `vrshare.exe` without arguments from Explorer, a shortcut or a terminal to open the desktop app. Capture begins when you select **Start stream**.
 
 - **Stream** — select a display, start or stop sharing, and copy the stream URL. The on-air view shows uptime, viewers, frame rate, host pace, repeats, dropped frames, segment age and bitrate. Host pace compares recent encoded frames per second to your target. Segment age measures time since the host last published video. Viewer buffering adds further delay.
 - **Presets** — save and apply video and audio settings. Applying a preset preserves the destination, port and Cloudflare protocol.
@@ -63,12 +63,13 @@ Video and audio changes restart capture and can briefly interrupt playback. Chan
 
 ## CLI Mode
 
-Launch from a terminal with flags to run headless (no GUI):
+**Scripts must include `--headless` to start streaming.** Other streaming options without this flag exit with an error. Use `--help` to view options without starting capture.
 
 ```
-vrshare.exe [flags]
+vrshare.exe --headless [options]
 
-Flags:
+Options:
+  --headless            Start streaming immediately without opening the desktop app
   --port int            HTTP server port (default 8080)
   --tunnel string       Tunnel provider: cloudflare, tailscale (default: disabled)
   --monitor int         Monitor index to capture, 0 = primary (default 0)
@@ -76,7 +77,7 @@ Flags:
   --resolution string   Output resolution, WxH (default: native)
   --bitrate int         Video bitrate in kbps (default 4000)
   --encoder string      Encoder: auto, nvenc, qsv, amf, cpu (default "auto")
-  --audio               Enable system audio capture
+  --audio               Enable system audio capture (default on, use --audio=false to disable)
   --audio-device string Capture only this output device, by name or endpoint ID
                         (default: all system audio except VRChat)
 ```
@@ -84,17 +85,20 @@ Flags:
 ### Examples
 
 ```bash
-# Start with defaults
+# Open the desktop app
 vrshare.exe
 
+# Start streaming with defaults
+vrshare.exe --headless
+
 # 60fps at 8mbps with Cloudflare tunnel and audio
-vrshare.exe --fps 60 --bitrate 8000 --tunnel cloudflare --audio
+vrshare.exe --headless --fps 60 --bitrate 8000 --tunnel cloudflare --audio
 
 # Capture second monitor at 720p
-vrshare.exe --monitor 1 --resolution 1280x720
+vrshare.exe --headless --monitor 1 --resolution 1280x720
 
 # Use Tailscale Funnel
-vrshare.exe --tunnel tailscale --audio
+vrshare.exe --headless --tunnel tailscale --audio
 ```
 
 The stream URL is printed to the terminal and copied to your clipboard.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -14,34 +15,61 @@ import (
 	"github.com/vexedaa/vrshare/internal/server"
 )
 
+// A nil configuration with no error opens the desktop. Only an explicit
+// headless request with valid options can reach server startup.
+func parseLaunch(args []string, output io.Writer) (*config.Config, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	flags := flag.NewFlagSet("vrshare", flag.ContinueOnError)
+	flags.SetOutput(output)
+	flags.Usage = func() {
+		fmt.Fprintln(output, "Usage: vrshare.exe [--headless [options]]")
+		fmt.Fprintln(output, "Run without arguments to open the desktop app.")
+		flags.PrintDefaults()
+	}
+	headless := flags.Bool("headless", false, "Start streaming immediately without opening the desktop app")
+	cfg := config.Default()
+	flags.IntVar(&cfg.Port, "port", cfg.Port, "HTTP server port")
+	flags.StringVar(&cfg.Tunnel, "tunnel", cfg.Tunnel, "Tunnel provider: cloudflare, tailscale (empty = disabled)")
+	flags.IntVar(&cfg.Monitor, "monitor", cfg.Monitor, "Monitor index to capture (0 = primary)")
+	flags.IntVar(&cfg.FPS, "fps", cfg.FPS, "Capture framerate")
+	flags.StringVar(&cfg.Resolution, "resolution", cfg.Resolution, "Output resolution (WxH, empty for native)")
+	flags.IntVar(&cfg.Bitrate, "bitrate", cfg.Bitrate, "Video bitrate in kbps")
+	encoder := flags.String("encoder", string(cfg.Encoder), "Encoder: auto, nvenc, qsv, amf, cpu")
+	flags.BoolVar(&cfg.Audio, "audio", cfg.Audio, "Enable system audio capture (excludes VRChat)")
+	flags.StringVar(&cfg.AudioDevice, "audio-device", cfg.AudioDevice, "Capture only this output device (name or endpoint ID); empty = all system audio except VRChat")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if flags.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments")
+	}
+	if !*headless {
+		return nil, fmt.Errorf("streaming options require --headless. Run without arguments to open the desktop app")
+	}
+	cfg.Encoder = config.EncoderType(*encoder)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 func main() {
-	// Mode detection: no args + no console = GUI mode
-	if len(os.Args) == 1 && !hasConsole() {
-		launchGUI()
+	if len(os.Args) > 1 {
+		attachParentConsole()
+	}
+	cfg, err := parseLaunch(os.Args[1:], os.Stderr)
+	if err == flag.ErrHelp {
 		return
 	}
-
-	// CLI mode — attach to parent console (needed for -H=windowsgui builds)
-	attachParentConsole()
-
-	cfg := config.Default()
-
-	flag.IntVar(&cfg.Port, "port", cfg.Port, "HTTP server port")
-	flag.StringVar(&cfg.Tunnel, "tunnel", cfg.Tunnel, "Tunnel provider: cloudflare, tailscale (empty = disabled)")
-	flag.IntVar(&cfg.Monitor, "monitor", cfg.Monitor, "Monitor index to capture (0 = primary)")
-	flag.IntVar(&cfg.FPS, "fps", cfg.FPS, "Capture framerate")
-	flag.StringVar(&cfg.Resolution, "resolution", cfg.Resolution, "Output resolution (WxH, empty for native)")
-	flag.IntVar(&cfg.Bitrate, "bitrate", cfg.Bitrate, "Video bitrate in kbps")
-	encoder := flag.String("encoder", string(cfg.Encoder), "Encoder: auto, nvenc, qsv, amf, cpu")
-	flag.BoolVar(&cfg.Audio, "audio", cfg.Audio, "Enable system audio capture (excludes VRChat)")
-	flag.StringVar(&cfg.AudioDevice, "audio-device", cfg.AudioDevice, "Capture only this output device (name or endpoint ID); empty = all system audio except VRChat")
-	flag.Parse()
-
-	cfg.Encoder = config.EncoderType(*encoder)
-
-	if err := cfg.Validate(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if cfg == nil {
+		launchGUI()
+		return
 	}
 
 	// Setup context with signal handling
@@ -58,7 +86,7 @@ func main() {
 	}()
 
 	// Start server
-	srv := server.New(cfg)
+	srv := server.New(*cfg)
 	if err := srv.Start(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
