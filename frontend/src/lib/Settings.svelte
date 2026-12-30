@@ -1,16 +1,17 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { Video, AudioLines, Globe, Settings2, RefreshCw } from '@lucide/svelte'
+  import { Video, AudioLines, Globe, Settings2, RefreshCw, EyeOff } from '@lucide/svelte'
   import { captureChanged, type Session } from './session.svelte'
   import { dimensions, destinations, signed } from './format'
   import Providers from './Providers.svelte'
+  import RedactWindow from './RedactWindow.svelte'
 
   let { app }: { app: Session } = $props()
-  let cfg = $state(untrack(() => ({...app.config})))
+  let cfg = $state(untrack(() => ({...app.config, redactProcesses: [...(app.config.redactProcesses ?? [])]})))
   let closeBehavior = $state(untrack(() => app.settings.closeBehavior))
   const setup = $derived(!app.settings.firstRunComplete)
   const restart = $derived(app.live && captureChanged(app.config, cfg))
-  const sections = [['Video', Video], ['Audio', AudioLines], ['Network', Globe], ['App', Settings2]] as const
+  const sections = [['Video', Video], ['Privacy', EyeOff], ['Audio', AudioLines], ['Network', Globe], ['App', Settings2]] as const
   const resolutions = ['', '1280x720', '1920x1080', '2560x1440', '3840x2160']
   const devices = $derived(app.system?.audioDevices?.filter(d => d.id) ?? [])
   const encoders = $derived(app.system?.encoders?.filter(e => e.type !== 'auto') ?? [])
@@ -72,6 +73,11 @@
         <p class="wide">Auto checks for hardware encoding each time you start a stream.</p>
         <label class="wide toggle"><input type="checkbox" bind:checked={cfg.lowLatency}/> Shorter stream segments</label>
         <p class="wide">At 10 fps or higher, publish about every 0.6 seconds to reduce delay. Turn this off if your player buffers more often.</p>
+      </fieldset>
+      <fieldset hidden={app.section !== 'Privacy'} disabled={app.busy}>
+        {#if app.section === 'Privacy'}
+          <div class="wide"><RedactWindow bind:selected={cfg.redactProcesses} live={app.live}/></div>
+        {/if}
       </fieldset>
       <fieldset hidden={app.section !== 'Audio'} disabled={app.busy}>
         <label class="wide toggle"><input type="checkbox" disabled={app.live} bind:checked={cfg.audio}/> Capture audio {app.live ? '· Stop the stream to change this' : ''}</label>

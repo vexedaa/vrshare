@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/vexedaa/vrshare/internal/config"
 	"github.com/vexedaa/vrshare/internal/ffmpeg"
 	"github.com/vexedaa/vrshare/internal/hls"
+	"github.com/vexedaa/vrshare/internal/redact"
 	"github.com/vexedaa/vrshare/internal/tunnel"
 )
 
@@ -72,6 +74,7 @@ type LogEntry struct {
 
 // New creates a new Server with the given config.
 func New(cfg config.Config) *Server {
+	cfg.RedactProcesses = slices.Clone(cfg.RedactProcesses)
 	return &Server{
 		cfg:    cfg,
 		status: "idle",
@@ -201,8 +204,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// the timeline instead of sending viewers' players back to zero.
 	s.tsBase = time.Now()
 	if err := s.startFFmpeg(); err != nil {
-		s.srvCancel()
-		s.httpSrv.Shutdown(context.Background())
+		s.failStream(err.Error())
 		return err
 	}
 
@@ -241,8 +243,19 @@ func (s *Server) discardStaleAudio() {
 // startFFmpeg launches the FFmpeg process with current config.
 // Try software scaling and encoding without changing the captured display.
 func (s *Server) startFFmpeg() error {
+	cfg := s.Config()
 	encoder := s.encoder
 	useDDAgrab := s.useDDAgrab
+	var masked *redact.Source
+	if len(cfg.RedactProcesses) > 0 {
+		var err error
+		masked, err = redact.Open(s.srvCtx, cfg)
+		if err != nil {
+			return fmt.Errorf("Redact Window could not start: %w", err)
+		}
+		useDDAgrab = false
+		s.log(fmt.Sprintf("Redact Window enabled for %d applications", len(cfg.RedactProcesses)))
+	}
 
 	stats := NewStatsParser(os.Stderr)
 	if s.audio != nil {
@@ -259,8 +272,10 @@ func (s *Server) startFFmpeg() error {
 
 	go func() {
 		defer close(s.ffmpegDone)
+		if masked != nil {
+			defer masked.Close()
+		}
 
-		cfg := s.Config()
 		gpuScale := useDDAgrab && ffmpeg.ProbeGPUScale(ffCtx, s.ffmpegPath, encoder, cfg.Resolution)
 		if gpuScale {
 			s.log("GPU scaling enabled")
@@ -290,7 +305,12 @@ func (s *Server) startFFmpeg() error {
 				s.log("FFmpeg: " + c.label)
 			}
 
-			args := ffmpeg.BuildDesktopArgs(cfg, c.encoder, s.segDir, useDDAgrab, s.tsBase, c.gpuScale)
+			var args []string
+			if masked != nil {
+				args = ffmpeg.BuildRedactedArgs(cfg, c.encoder, s.segDir, s.tsBase, masked.Path, masked.Bounds)
+			} else {
+				args = ffmpeg.BuildDesktopArgs(cfg, c.encoder, s.segDir, useDDAgrab, s.tsBase, c.gpuScale)
+			}
 			mgr := ffmpeg.NewManager(s.ffmpegPath, s.segDir)
 			mgr.StderrWriter = stats
 			mgr.LogFunc = func(msg string) { s.log("FFmpeg: " + msg) }
@@ -356,7 +376,7 @@ func (s *Server) RestartCapture() error {
 	// Relaunch FFmpeg. The AsyncWriter forwards audio unconditionally, so the
 	// new process begins receiving PCM as soon as it opens the pipe.
 	if err := s.startFFmpeg(); err != nil {
-		s.setError("Failed to restart capture: " + err.Error())
+		s.failStream("Failed to restart capture: " + err.Error())
 		return err
 	}
 
@@ -581,13 +601,16 @@ func (s *Server) State() StreamState {
 func (s *Server) Config() config.Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg
+	cfg := s.cfg
+	cfg.RedactProcesses = slices.Clone(cfg.RedactProcesses)
+	return cfg
 }
 
-// SetConfig updates the configuration (only effective before next Start).
+// SetConfig updates the configuration used at the next start or restart.
 func (s *Server) SetConfig(cfg config.Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cfg.RedactProcesses = slices.Clone(cfg.RedactProcesses)
 	s.cfg = cfg
 }
 

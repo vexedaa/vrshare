@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"fmt"
+	"image"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,32 @@ import (
 
 	"github.com/vexedaa/vrshare/internal/config"
 )
+
+func TestRedactionRequiresMaskedSourceForEveryEncoder(t *testing.T) {
+	cfg := config.Default()
+	cfg.RedactProcesses = []string{"private.exe"}
+	cfg.Resolution = "1280x720"
+	for _, encoder := range []string{"cpu", "amf", "qsv", "nvenc"} {
+		for _, dd := range []bool{true, false} {
+			if args := BuildArgs(cfg, encoder, "out", dd, time.Time{}); args != nil {
+				t.Fatalf("direct desktop capture allowed: %v", args)
+			}
+		}
+		args := BuildRedactedArgs(cfg, encoder, "out", time.Now(), "masked", image.Rect(-1920, 0, 0, 1080))
+		opts := inputOptions(args, "masked")
+		assertContains(t, opts, "-f", "rawvideo")
+		assertContains(t, opts, "-pixel_format", "bgra")
+		assertContains(t, opts, "-video_size", "1920x1080")
+		assertContains(t, opts, "-framerate", "30")
+		assertContains(t, args, "-vf", "scale=1280:720,format=yuv420p")
+		assertContains(t, args, "-i", "pipe:0")
+		for _, unsafe := range []string{"private.exe", "desktop", "ddagrab", "gdigrab"} {
+			if strings.Contains(strings.Join(args, " "), unsafe) {
+				t.Fatalf("unexpected input in %v", args)
+			}
+		}
+	}
+}
 
 func TestBuildArgs_Defaults(t *testing.T) {
 	cfg := config.Default()

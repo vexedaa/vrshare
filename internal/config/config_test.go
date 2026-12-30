@@ -4,6 +4,20 @@ import (
 	"testing"
 )
 
+func TestRedactProcessNames(t *testing.T) {
+	cfg := Default()
+	cfg.RedactProcesses = []string{"chat client.EXE", "工房.exe"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", ".exe", "*", "chat", "C:\\test.exe", "a/b.exe", "*.exe", "test\n.exe"} {
+		cfg.RedactProcesses = []string{name}
+		if cfg.Validate() == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}
+
 func TestDefault_IsValid(t *testing.T) {
 	cfg := Default()
 	if err := cfg.Validate(); err != nil {

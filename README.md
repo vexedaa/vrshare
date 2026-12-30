@@ -33,6 +33,18 @@ Stop streaming before switching Tailscale accounts. Switching or signing out aff
 
 You can switch displays with the numbered buttons while live. Changing displays or applying a preset can briefly interrupt playback.
 
+## Redact Window
+
+Select **Redact Window** on the dashboard or open **Settings → Privacy**. Choose apps from the list or type an executable name such as `Discord.exe` and select **Add**. Click **Save settings**. To remove an app, select **×** next to its name and save again.
+
+VRShare blacks out the windows of every matching executable in the outgoing video. The selection survives app restarts and preset changes. Your own desktop and audio settings stay unchanged.
+
+**Set up redaction before sharing sensitive content.** Changing the list during a stream restarts capture. Viewers may still see previously buffered video.
+
+- Each mask covers the entire window rectangle, including anything in front of it. Minimize a covered background window to reveal the foreground. Selecting a desktop host such as `explorer.exe` can cover the whole screen.
+- During a drag or resize, the mask briefly covers the path of the window. Opening, closing, minimizing or restoring a selected window can briefly black out the stream. VRShare also blanks frames when it cannot reliably track windows.
+- Check the stream before sharing. Tracking is best effort. Notifications, previews and copies shown by other processes can still appear. Masking uses more CPU and can reduce frame rate. The pointer may be absent.
+
 ## Troubleshooting
 
 ### I can see the stream, but my friends can’t
@@ -59,6 +71,9 @@ Running `vrshare.exe` without arguments opens the desktop app. **Starting with v
 
 # Share the second display on the local network without audio
 .\vrshare.exe --headless --monitor 1 --audio=false
+
+# CLI sessions have their own selections. Repeat --redact for each app.
+.\vrshare.exe --headless --redact Discord.exe --redact Signal.exe
 
 # Share 1080p60 with system audio through Cloudflare
 .\vrshare.exe --headless --resolution 1920x1080 --fps 60 --bitrate 8000 --tunnel cloudflare
@@ -94,5 +109,13 @@ go run ./cmd/streamtest -duration 30s -viewers 2
 ```
 
 The playback test requires FFmpeg. See the [stream testing guide](docs/stream-testing.md) for desktop capture, bandwidth limits, long sessions and A/V sync measurements.
+
+To test redaction on an interactive desktop, leave a non-maximized app stationary on the primary display. The following tests move a small test window, check real desktop pixels and encode a short desktop sample with synthetic audio in a temporary directory. They run without a server or tunnel.
+
+```powershell
+$env:VRSHARE_TEST_REDACT_FFMPEG = (Get-Command ffmpeg.exe).Source
+go test -count=1 -v ./internal/redact
+Remove-Item Env:VRSHARE_TEST_REDACT_FFMPEG
+```
 
 [MIT license](LICENSE) · [Support VRShare on Ko-fi](https://ko-fi.com/vexedaa)

@@ -21,6 +21,7 @@ func TestNoImplicitStream(t *testing.T) {
 		{"--headless=false"}, {"--headless", "false"}, {"--headless", "--headless=false"},
 		{"--audio-device", "--headless"}, {"--", "--headless"}, {"--headless", "--fps", "0"},
 		{"--headless", "--unknown"}, {"unrecognized", "--headless"},
+		{"--redact", "Chat.exe"}, {"--headless", "--redact", "*"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			cfg, err := parseLaunch(args, io.Discard)
@@ -49,5 +50,12 @@ func TestHeadlessOptIn(t *testing.T) {
 	cfg, err = parseLaunch([]string{"--fps", "60", "--headless", "--port", "9090", "--audio=false", "--encoder", "cpu"}, io.Discard)
 	if err != nil || cfg == nil || cfg.FPS != 60 || cfg.Port != 9090 || cfg.Audio || cfg.Encoder != "cpu" {
 		t.Fatalf("custom: %v, %v", cfg, err)
+	}
+}
+
+func TestRedactMultipleApps(t *testing.T) {
+	cfg, err := parseLaunch([]string{"--headless", "--redact", "Chat.exe", "--redact", "Mail.exe"}, io.Discard)
+	if err != nil || cfg == nil || strings.Join(cfg.RedactProcesses, ",") != "Chat.exe,Mail.exe" {
+		t.Fatalf("redactions: %v, %v", cfg, err)
 	}
 }

@@ -29,10 +29,11 @@ type Config struct {
 	// A/V sync correction: +ve = audio lags video (audio is moved earlier); -ve = audio leads (moved later).
 	// Stored under a new key because offsets saved by v1.0.5 and earlier were
 	// calibrated against A/V timing that has since been fixed.
-	AudioOffsetMs      int    `json:"avSyncOffsetMs"`
-	AudioDevice        string `json:"audioDevice"`
-	Tunnel             string `json:"tunnel"`
-	CloudflareProtocol string `json:"cloudflareProtocol"`
+	AudioOffsetMs      int      `json:"avSyncOffsetMs"`
+	AudioDevice        string   `json:"audioDevice"`
+	Tunnel             string   `json:"tunnel"`
+	CloudflareProtocol string   `json:"cloudflareProtocol"`
+	RedactProcesses    []string `json:"redactProcesses,omitempty"`
 }
 
 func Default() Config {
@@ -48,6 +49,12 @@ func Default() Config {
 }
 
 func (c Config) Validate() error {
+	for _, name := range c.RedactProcesses {
+		if len(name) <= 4 || !strings.HasSuffix(strings.ToLower(name), ".exe") ||
+			strings.TrimSpace(name) != name || strings.ContainsAny(name, "\\/\x00\r\n:*?\"<>|") {
+			return fmt.Errorf("Redact Window requires executable names like Discord.exe")
+		}
+	}
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535, got %d", c.Port)
 	}

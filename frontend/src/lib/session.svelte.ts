@@ -3,17 +3,22 @@ import { ClipboardSetText, EventsOn } from '../../wailsjs/runtime/runtime'
 import { Network } from './network.svelte'
 
 export type Page = 'Stream' | 'Presets' | 'Logs' | 'Settings'
-export type Section = 'Video' | 'Audio' | 'Network' | 'App'
+export type Section = 'Video' | 'Privacy' | 'Audio' | 'Network' | 'App'
 
 function normalize(cfg: api.Config) {
   return cfg.audioDevice === 'Default Output Device' ? { ...cfg, audioDevice: '' } : cfg
 }
 
-export function captureChanged(a: api.Config, b: api.Config) {
+function presetChanged(a: api.Config, b: api.Config) {
   return a.monitor !== b.monitor || a.encoder !== b.encoder || a.resolution !== b.resolution ||
     a.lowLatency !== b.lowLatency || a.bitrate !== b.bitrate || a.fps !== b.fps || a.audio !== b.audio ||
     (a.audio && (a.audioDevice !== b.audioDevice || a.audioGain !== b.audioGain ||
       a.avSyncOffsetMs !== b.avSyncOffsetMs))
+}
+
+export function captureChanged(a: api.Config, b: api.Config) {
+  return presetChanged(a, b) ||
+    (a.redactProcesses ?? []).join('\n') !== (b.redactProcesses ?? []).join('\n')
 }
 
 export class Session {
@@ -45,7 +50,7 @@ export class Session {
   publicLink = $derived(this.live && !this.stream.tunnelError && this.stream.streamURL.startsWith('https://'))
   currentPreset = $derived(this.presets.find(p => {
     const cfg = normalize(p.config)
-    return !!this.config && !captureChanged(this.config, cfg)
+    return !!this.config && !presetChanged(this.config, cfg)
   })?.name ?? '')
 
   connect() {

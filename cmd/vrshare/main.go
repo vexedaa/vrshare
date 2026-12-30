@@ -33,6 +33,10 @@ func parseLaunch(args []string, output io.Writer) (*config.Config, error) {
 	flags.IntVar(&cfg.Port, "port", cfg.Port, "HTTP server port")
 	flags.StringVar(&cfg.Tunnel, "tunnel", cfg.Tunnel, "Tunnel provider: cloudflare, tailscale (empty = disabled)")
 	flags.IntVar(&cfg.Monitor, "monitor", cfg.Monitor, "Monitor index to capture (0 = primary)")
+	flags.Func("redact", "Black out windows by executable name (repeat for multiple apps)", func(name string) error {
+		cfg.RedactProcesses = append(cfg.RedactProcesses, strings.TrimSpace(name))
+		return nil
+	})
 	flags.IntVar(&cfg.FPS, "fps", cfg.FPS, "Capture framerate")
 	flags.StringVar(&cfg.Resolution, "resolution", cfg.Resolution, "Output resolution (WxH, empty for native)")
 	flags.IntVar(&cfg.Bitrate, "bitrate", cfg.Bitrate, "Video bitrate in kbps")

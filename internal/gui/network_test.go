@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -75,8 +76,9 @@ func TestTailscaleReadiness(t *testing.T) {
 	}
 }
 
-func TestPresetPreservesNetwork(t *testing.T) {
+func TestPresetPreservesNetworkAndRedactions(t *testing.T) {
 	cfg := config.Default()
+	cfg.RedactProcesses = []string{"Discord.exe", "Signal.exe"}
 	cfg.Port = 8181
 	cfg.Tunnel = "cloudflare"
 	cfg.CloudflareProtocol = "http2"
@@ -96,8 +98,8 @@ func TestPresetPreservesNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.FPS = 60
-	if result != cfg || saved != cfg || app.GetConfig() != cfg {
-		t.Fatal("preset changed network or failed to apply video")
+	if !reflect.DeepEqual(result, cfg) || !reflect.DeepEqual(saved, cfg) || !reflect.DeepEqual(app.GetConfig(), cfg) {
+		t.Fatal("preset changed network or redactions, or failed to apply video")
 	}
 }
 

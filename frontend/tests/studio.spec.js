@@ -26,14 +26,15 @@ async function launch(page, options = {}) {
     }
     const methods = {
       GetConfig: () => mock.config,
+      ListWindowProcesses: () => ['discord.exe', 'notepad.exe', 'signal.exe'],
       SaveConfig: cfg => mock.config = cfg,
       GetSettings: () => mock.settings,
       SaveSettings: settings => mock.settings = settings,
       ListPresets: () => mock.presets,
       SavePreset(name, config) { mock.presets.push({name,config}) },
       LoadPreset(name) {
-        const {tunnel, port, cloudflareProtocol} = mock.config
-        return mock.config = {...mock.presets.find(p => p.name === name).config, tunnel, port, cloudflareProtocol}
+        const {tunnel, port, cloudflareProtocol, redactProcesses} = mock.config
+        return mock.config = {...mock.presets.find(p => p.name === name).config, tunnel, port, cloudflareProtocol, redactProcesses}
       },
       DeletePreset(name) { mock.presets = mock.presets.filter(p => p.name !== name) },
       GetState: () => mock.state,
@@ -133,6 +134,32 @@ test('shorter segments restart capture and a stalled publisher clears the pace',
   await expect(page.getByText('Sending silence')).toBeVisible()
   await expect(page.getByText('1.00×')).toHaveCount(0)
   await expect(button(page,'Stop stream')).toBeEnabled()
+})
+
+test('Redact Window keeps selections across presets and restarts live capture when edited', async ({page}) => {
+  await launch(page)
+  await button(page,'Redact Window Off').click()
+  await button(page,'Redact discord.exe').click()
+  await page.getByLabel('Find an app').fill('note')
+  await button(page,'Redact notepad.exe').click()
+  await page.getByLabel('Find an app').fill('Missing.exe')
+  await button(page,'Add missing.exe').click()
+  await button(page,'Refresh apps').click()
+  await expect(button(page,'Remove missing.exe')).toBeVisible()
+  await shot(page,'Privacy')
+  await button(page,'Save settings').click()
+  await page.getByLabel('Preset',{exact:true}).selectOption('Laptop')
+  await expect(button(page,'Redact Window 3 apps')).toBeVisible()
+  await button(page,'Start stream').click()
+  await button(page,'Redact · 3 apps').click()
+  await button(page,'Remove discord.exe').click()
+  await button(page,'Cancel').click()
+  await button(page,'Redact · 3 apps').click()
+  await button(page,'Remove missing.exe').click()
+  await button(page,'Save & restart capture').click()
+  await expect(button(page,'Redact · 2 apps')).toBeVisible()
+  expect(await page.evaluate(() => mock.config.redactProcesses)).toEqual(['discord.exe','notepad.exe'])
+  expect(await page.evaluate(() => mock.calls.filter(c => c === 'RestartStream'))).toHaveLength(1)
 })
 
 test('first run preserves settings across sections', async ({page}) => {

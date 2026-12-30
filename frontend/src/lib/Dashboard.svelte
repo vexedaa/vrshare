@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Monitor, Check, RefreshCw, Radio, Cpu, Video, Gauge, AudioLines, Globe,
-    ChevronRight, Layers, Copy, Square, RotateCw, Download } from '@lucide/svelte'
+    ChevronRight, Layers, Copy, Square, RotateCw, Download, EyeOff } from '@lucide/svelte'
   import type { Session, Section } from './session.svelte'
   import { destinations, dimensions, encoders, signed, video } from './format'
   import { BrowserOpenURL } from '../../wailsjs/runtime/runtime'
@@ -8,11 +8,13 @@
   let { app }: { app: Session } = $props()
   const cfg = $derived(app.config)
   const stream = $derived(app.stream)
+  const count = $derived(cfg.redactProcesses?.length ?? 0)
   const audio = $derived(!cfg.audio ? 'Off' : (cfg.audioDevice ? 'Device' : 'System') + ' · ' + signed(cfg.audioGain) + ' dB')
   const rows = $derived([
     { title: 'Video', value: video(cfg), icon: Video, section: 'Video' },
     { title: 'Encoder', value: encoders[cfg.encoder], icon: Cpu, section: 'Video' },
     { title: 'Bitrate', value: cfg.bitrate / 1000 + ' Mbps', icon: Gauge, section: 'Video' },
+    { title: 'Redact Window', value: count ? count + (count === 1 ? ' app' : ' apps') : 'Off', icon: EyeOff, section: 'Privacy' },
     { title: 'Audio', value: audio, icon: AudioLines, section: 'Audio' },
     { title: 'Network', value: destinations[cfg.tunnel], icon: Globe, section: 'Network' }
   ] as const)
@@ -74,7 +76,7 @@
         <button onclick={() => open('Video')}><Monitor size={18}/>Display {cfg.monitor + 1}<ChevronRight size={15}/></button>
       {/if}
       {#each rows.slice(3) as row}
-        <button onclick={() => open(row.section)}><row.icon size={18}/>{row.title === 'Network' && !app.publicLink ? 'Local network' : row.value}<ChevronRight size={15}/></button>
+        <button onclick={() => open(row.section)}><row.icon size={18}/>{row.section === 'Privacy' ? 'Redact · ' + row.value : row.title === 'Network' && !app.publicLink ? 'Local network' : row.value}<ChevronRight size={15}/></button>
       {/each}
     </div>
   </main>
@@ -116,7 +118,7 @@
     <section class="output">
       <small>Stream output</small>
       {#each rows as row, i}
-        {#if i === 3}<small>Audio &amp; delivery</small>{/if}
+        {#if i === 4}<small>Audio &amp; delivery</small>{/if}
         <button disabled={app.busy} onclick={() => open(row.section)}>
           <row.icon size={19}/>{row.title}<b class="truncate">{row.value}</b><ChevronRight size={16}/>
         </button>

@@ -49,6 +49,10 @@ export function DetectSystem() {
   return window['go']['gui']['App']['DetectSystem']();
 }
 
+export function ListWindowProcesses() {
+  return window.go.gui.App.ListWindowProcesses();
+}
+
 export function GetSettings() {
   return window['go']['gui']['App']['GetSettings']();
 }

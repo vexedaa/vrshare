@@ -2,6 +2,7 @@ export interface Config {
   lowLatency: boolean
   port: number
   monitor: number
+  redactProcesses?: string[]
   resolution: string
   fps: number
   bitrate: number
@@ -54,6 +55,7 @@ export function StopStream(): Promise<void>
 export function RestartStream(): Promise<void>
 export function SwitchMonitor(index: number): Promise<void>
 export function DetectSystem(): Promise<SystemInfo>
+export function ListWindowProcesses(): Promise<string[] | null>
 export function ListPresets(): Promise<Preset[] | null>
 export function SavePreset(name: string, config: Config): Promise<void>
 export function LoadPreset(name: string): Promise<Config>

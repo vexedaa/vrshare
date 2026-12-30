@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"fmt"
+	"image"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -34,16 +35,28 @@ func BuildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 }
 
 func BuildDesktopArgs(cfg config.Config, encoder, dir string, dd bool, base time.Time, gpuScale bool) []string {
-	return buildArgs(cfg, encoder, dir, dd, base, "", gpuScale)
+	if len(cfg.RedactProcesses) != 0 {
+		// Never allow a fallback to direct desktop capture with masks enabled.
+		return nil
+	}
+	return buildArgs(cfg, encoder, dir, dd, base, nil, gpuScale)
+}
+
+// BuildRedactedArgs takes only the already masked pixels from the host.
+func BuildRedactedArgs(cfg config.Config, encoder, dir string, base time.Time, path string, bounds image.Rectangle) []string {
+	return buildArgs(cfg, encoder, dir, false, base, []string{
+		"-f", "rawvideo", "-pixel_format", "bgra", "-video_size", fmt.Sprintf("%dx%d", bounds.Dx(), bounds.Dy()),
+		"-framerate", fmt.Sprint(cfg.FPS), "-i", path,
+	}, false)
 }
 
 // BuildLavfiArgs uses a paced software source instead of screen capture.
 // Audio, timestamps, encoding and segmentation follow the desktop pipeline.
 func BuildLavfiArgs(cfg config.Config, encoder, dir string, base time.Time, source string) []string {
-	return buildArgs(cfg, encoder, dir, false, base, source, false)
+	return buildArgs(cfg, encoder, dir, false, base, []string{"-f", "lavfi", "-i", source}, false)
 }
 
-func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time, source string, gpuScale bool) []string {
+func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, useDDAgrab bool, tsBase time.Time, source []string, gpuScale bool) []string {
 	// Keep progress at FFmpeg's default cadence for the 1 Hz dashboard.
 	// Suppress per-segment info lines that otherwise cause disk writes and
 	// force the full log tail to be resent to the GUI on every tick.
@@ -61,8 +74,9 @@ func buildArgs(cfg config.Config, resolvedEncoder string, segmentDir string, use
 	useDD := useDDAgrab && runtime.GOOS == "windows"
 	captureFPS := cfg.FPS
 
-	if source != "" {
-		args = append(args, "-use_wallclock_as_timestamps", "1", "-f", "lavfi", "-i", source)
+	if source != nil {
+		args = append(args, "-use_wallclock_as_timestamps", "1")
+		args = append(args, source...)
 	} else if useDD {
 		// ddagrab is a lavfi source filter, not an input device.
 		// Framerate and monitor index are set as filter options.

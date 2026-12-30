@@ -13,6 +13,7 @@ import (
 
 	"github.com/vexedaa/vrshare/internal/config"
 	"github.com/vexedaa/vrshare/internal/ffmpeg"
+	"github.com/vexedaa/vrshare/internal/redact"
 	"github.com/vexedaa/vrshare/internal/server"
 )
 
@@ -167,6 +168,11 @@ func (a *App) SaveConfig(cfg config.Config) error {
 	return nil
 }
 
+// ListWindowProcesses returns executable names, never window titles or paths.
+func (a *App) ListWindowProcesses() ([]string, error) {
+	return redact.Processes()
+}
+
 // ListPresets returns all saved presets.
 func (a *App) ListPresets() ([]server.Preset, error) {
 	return server.ListPresets(a.dataDir)
@@ -174,6 +180,7 @@ func (a *App) ListPresets() ([]server.Preset, error) {
 
 // SavePreset saves a named preset.
 func (a *App) SavePreset(name string, cfg config.Config) error {
+	cfg.RedactProcesses = nil
 	return server.SavePreset(a.dataDir, name, cfg)
 }
 
@@ -184,6 +191,7 @@ func (a *App) LoadPreset(name string) (config.Config, error) {
 		return cfg, err
 	}
 	current := a.srv.Config()
+	cfg.RedactProcesses = current.RedactProcesses
 	cfg.Port, cfg.Tunnel, cfg.CloudflareProtocol = current.Port, current.Tunnel, current.CloudflareProtocol
 	if err := a.SaveConfig(cfg); err != nil {
 		return current, err
